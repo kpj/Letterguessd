@@ -1,0 +1,518 @@
+{
+  "movies": {
+    "monday": [
+      {
+        "id": 248,
+        "date": "2026-12-14",
+        "day": "monday",
+        "slug": "dune-2021",
+        "title": "Dune",
+        "year": 2021,
+        "genres": [
+          "Science Fiction",
+          "Adventure",
+          "Epic heroes",
+          "Thought-provoking sci-fi action and future technology"
+        ],
+        "directors": [
+          "Denis Villeneuve"
+        ],
+        "cast": [
+          "Timoth\u00e9e Chalamet",
+          "Rebecca Ferguson",
+          "Oscar Isaac",
+          "Jason Momoa",
+          "Stellan Skarsg\u00e5rd"
+        ],
+        "link": "https://letterboxd.com/film/dune-2021/",
+        "poster": "https://a.ltrbxd.com/resized/sm/upload/nx/8b/vs/gc/cDbNAY0KM84cxXhmj8f0dLWza3t-0-600-0-900-crop.jpg",
+        "reviews": [
+          {
+            "text": "got the 4D experience by forgetting to drink water today and watching this extremely dehydrated",
+            "author": "Karsten"
+          },
+          {
+            "text": "not bad if u ever just feel like staring at the color orange and not feeling a single emotion for two and a half hours",
+            "author": "cookie"
+          },
+          {
+            "text": "So i\u2019m sitting there, sand on my titties",
+            "author": "\u2022lily\u2022"
+          },
+          {
+            "text": "a seemingly endless procession of spaceships arriving and departing i felt nothing",
+            "author": "comrade_yui"
+          },
+          {
+            "text": "love love love when a blockbuster is almost all methodical worldbuilding instead of pew pew space fighting filler likeyesgirl give us EVERYTHING",
+            "author": "Lucy"
+          },
+          {
+            "text": "155 minutes of industrial design and thousand-yard-stares while Hans Zimmer honks at you with his giant mechanical goose.",
+            "author": "boyeatsmoon"
+          },
+          {
+            "text": "Tremendousbrutalist spectacle laced with psychedelia, incredibly faithfully adapted.",
+            "author": "matt lynch"
+          },
+          {
+            "text": "They really went ALL OUT on the music video for the new Hans Zimmer album.",
+            "author": "Thomas Flight"
+          },
+          {
+            "text": "really glad that Denis Villeneuve understands that:-the best part of sci-fi movies is watching big weird ships take-off & land extremely slowly -the most important part of sci-fi movies is watching cool strange people slowly exit those big weird ships",
+            "author": "nickusen"
+          },
+          {
+            "text": "Denis Villeneuve: you remember that movieSevenwhere Brad Pitt was asking what\u2019s in the box? Timoth\u00e9e Chalamet: oui Denis Villeneuve: soo we\u2019re gonna need you to put your hand inside it _____________________edit: a monumental cinematic achievement made with love and care the Frank Herbert's novel well deserves.thank you Denis",
+            "author": "hunter strawberry"
+          }
+        ]
+      }
+    ],
+    "tuesday": [
+      {
+        "id": 249,
+        "date": "2026-12-15",
+        "day": "tuesday",
+        "slug": "wildwood-2026",
+        "title": "Wildwood",
+        "year": 2026,
+        "genres": [
+          "Animation",
+          "Action",
+          "Fantasy",
+          "Adventure",
+          "Epic heroes",
+          "Fairy-tale fantasy and enchanted magic",
+          "Emotional and captivating fantasy storytelling",
+          "Fantasy adventure, heroism, and swordplay"
+        ],
+        "directors": [
+          "Travis Knight"
+        ],
+        "cast": [
+          "Peyton Elizabeth Lee",
+          "Jacob Tremblay",
+          "Carey Mulligan",
+          "Mahershala Ali",
+          "Richard E. Grant"
+        ],
+        "link": "https://letterboxd.com/film/wildwood-2026/",
+        "poster": "https://a.ltrbxd.com/resized/film-poster/7/0/9/4/6/0/709460-wildwood-2026-0-600-0-900-crop.jpg",
+        "reviews": [
+          {
+            "text": "eye bag representation went crazy",
+            "author": "lara"
+          },
+          {
+            "text": "true believer that a vasectomy would\u2019ve solved everything",
+            "author": "jer \u2618\ufe0f"
+          },
+          {
+            "text": "can someone please change that poor child\u2019s diaper now",
+            "author": "zo\u00eb rose bryant"
+          },
+          {
+            "text": "My siblings would\u2019ve left my ass.",
+            "author": "wondermeg_"
+          },
+          {
+            "text": "Ready to traumatise children in the most gorgeous animation imaginable. Pretty sure I saw a head fly at one point.",
+            "author": "Kylo"
+          },
+          {
+            "text": "bunnies AND lesbians oh this was incredibly my shit",
+            "author": "Claire Rowden"
+          },
+          {
+            "text": "the biggest middle finger to generative AI of all time",
+            "author": "-\u02cf\u02cb mak \u02ca\u02ce-"
+          },
+          {
+            "text": "Genuinely cannot wrap my head around how they made this film. It\u2019s truly stunning. Curtis is my goat",
+            "author": "Joel"
+          },
+          {
+            "text": "\u201cAi can go fuck itself\u201d- Travis Knight,Director",
+            "author": "MacDoesIt"
+          },
+          {
+            "text": "There are times where you can feel the movie buckling under weight of the source material, especially in that first hour, yet it remains an undeniable triumph of filmmaking and human ingenuity.\u00a0I think I\u2019m still more of a Kubo guy? Eh two great movies, comparison is the thief of joy. Long live Laika. Long live human art.",
+            "author": "Joe A"
+          }
+        ]
+      }
+    ],
+    "wednesday": [
+      {
+        "id": 250,
+        "date": "2026-12-16",
+        "day": "wednesday",
+        "slug": "the-shawshank-redemption",
+        "title": "The Shawshank Redemption",
+        "year": 1994,
+        "genres": [
+          "Crime",
+          "Drama",
+          "Humanity and the world around us",
+          "Brutal, violent prison drama",
+          "Powerful stories of heartbreak and suffering",
+          "Emotional and heartfelt family dramas",
+          "Heartfelt and sentimental family stories",
+          "Heartbreaking and moving family drama"
+        ],
+        "directors": [
+          "Frank Darabont"
+        ],
+        "cast": [
+          "Tim Robbins",
+          "Morgan Freeman",
+          "Bob Gunton",
+          "William Sadler",
+          "Clancy Brown"
+        ],
+        "link": "https://letterboxd.com/film/the-shawshank-redemption/",
+        "poster": "https://a.ltrbxd.com/resized/sm/upload/7l/hn/46/uz/zGINvGjdlO6TJRu9wESQvWlOKVT-0-600-0-900-crop.jpg",
+        "reviews": [
+          {
+            "text": "mfs aged maybe 20 minutes in there",
+            "author": "prezoh"
+          },
+          {
+            "text": "this gets gayer every time i watch it",
+            "author": "brynn helena <3"
+          },
+          {
+            "text": "old people making me cry what else is new",
+            "author": "Leah \ud83e\udd40"
+          },
+          {
+            "text": "how it feels like to finally get out of school after a long ass day that felt like 20 years",
+            "author": "\u0c68\u09ce \ud83e\ude70"
+          },
+          {
+            "text": "someone please give andy dufresne a goodreads account",
+            "author": "jeaba"
+          },
+          {
+            "text": "Brooks was here. There\u2019s something truly devastating about that particular scene. The one where we find something that\u2019s been completely lost, the soul of a man no longer recognizing his own body, his way of living. Hope no longer visible to the eye, the freedom that a cloistered human so long dreams of never materializes into anything that is of any true meaning to him due to the inability to adjust to new times, to a new life, after spending\u2026",
+            "author": "gabriel"
+          },
+          {
+            "text": "i can't be the only one that was sure Red would find Andy's gun in that box",
+            "author": "\u2729clara\u2729"
+          },
+          {
+            "text": "The establishing shot of Shawshank prison while the Thomas Newman score swells >> Shortest 2 hours and 20 minutes of my life. Movies are the best. Read the novella and talked about the major differences between it and the movie on the podcast. Spoiler, the movie is better.",
+            "author": "Joe A"
+          },
+          {
+            "text": "My eleventh viewing. I just can't help but finish this when it's on. This is nostalgic simplicity with pure, cinematic storytelling. It also has Freeman's career best performance, enhanced by his beautiful voice from a time before it became a trademark. Easy to hate for its popular status. Easier to love for its qualities. And boy do I love it.",
+            "author": "DirkH"
+          },
+          {
+            "text": "Rotten Tomatoes: 90%Metacritic Metascore: 80IMDB: 9.3 100/100 Andy:\"Remember Red, hope is a good thing, maybe the best of things, and no good thing ever dies.\u201d Wow, where to start. I believe that the ultimate takeaway from Shawshank is that no matter how bad things seem, you NEVER give up hope. Hope is a good thing. Furthermore, it demonstrates the true value of friendships. Those who have your back. Never stop believing..... Hope is NEVER lost. Even if\u2026",
+            "author": "NavyVet07\ud83d\udd25\ud83d\udd25\ud83d\udd25"
+          }
+        ]
+      }
+    ],
+    "thursday": [
+      {
+        "id": 251,
+        "date": "2026-12-17",
+        "day": "thursday",
+        "slug": "fight-club",
+        "title": "Fight Club",
+        "year": 1999,
+        "genres": [
+          "Drama",
+          "Thriller",
+          "Intense violence and sexual transgression",
+          "Dreamlike, quirky, and surreal storytelling",
+          "Twisted dark psychological thriller",
+          "Challenging or sexual themes & twists",
+          "Surreal and thought-provoking visions of life and death"
+        ],
+        "directors": [
+          "David Fincher"
+        ],
+        "cast": [
+          "Edward Norton",
+          "Brad Pitt",
+          "Helena Bonham Carter",
+          "Meat Loaf",
+          "Jared Leto"
+        ],
+        "link": "https://letterboxd.com/film/fight-club/",
+        "poster": "https://a.ltrbxd.com/resized/film-poster/5/1/5/6/8/51568-fight-club-0-600-0-900-crop.jpg",
+        "reviews": [
+          {
+            "text": "what zero pussy does to a mf",
+            "author": "\u202e\ud83d\udc0c\u202c"
+          },
+          {
+            "text": "They Fought in that Club",
+            "author": "isabelle \u2606"
+          },
+          {
+            "text": "some days it just hits me that a guy really decided to call himself Meat Loaf",
+            "author": "liam f"
+          },
+          {
+            "text": "hate to sound like a teen cinephile but this shit is breathtaking bro",
+            "author": "Jack"
+          },
+          {
+            "text": "How to become aSIGMA MALE!!!Sextillionaire grindset -Start aDOMESTIC TERRORISTgroup #JUSTSIGMATHINGS #SIGMAGRINDSET",
+            "author": "dumbsville"
+          },
+          {
+            "text": "The films you watch end up watching you.",
+            "author": "YI JIAN"
+          },
+          {
+            "text": "what's better than this, just guys being dudes",
+            "author": "sophie"
+          },
+          {
+            "text": "Tyler Durden is a fashion icon",
+            "author": "kayla"
+          },
+          {
+            "text": "why does jared leto show up in every good movie just long enough to ruin it",
+            "author": "abigail."
+          },
+          {
+            "text": "-Brad Pitt\u2019s v-line did not\u00a0have to bethatsharp and also he didn\u2019t have to throw his cigarettes awaysodramatically every! damn! time! but he did. He did that forus.",
+            "author": "Samster3000\ud83c\udf26"
+          }
+        ]
+      }
+    ],
+    "friday": [
+      {
+        "id": 252,
+        "date": "2026-12-18",
+        "day": "friday",
+        "slug": "shutter-island",
+        "title": "Shutter Island",
+        "year": 2010,
+        "genres": [
+          "Mystery",
+          "Drama",
+          "Thriller",
+          "Intense violence and sexual transgression",
+          "Thrillers and murder mysteries",
+          "Twisted dark psychological thriller",
+          "Terrifying, haunted, and supernatural horror",
+          "Suspenseful crime thrillers",
+          "Noir and dark crime dramas",
+          "Dreamlike, quirky, and surreal storytelling"
+        ],
+        "directors": [
+          "Martin Scorsese"
+        ],
+        "cast": [
+          "Leonardo DiCaprio",
+          "Mark Ruffalo",
+          "Ben Kingsley",
+          "Max von Sydow",
+          "Michelle Williams"
+        ],
+        "link": "https://letterboxd.com/film/shutter-island/",
+        "poster": "https://a.ltrbxd.com/resized/film-poster/4/5/4/0/9/45409-shutter-island-0-600-0-900-crop.jpg",
+        "reviews": [
+          {
+            "text": "somebody clearly had a favorite child",
+            "author": "adambolt"
+          },
+          {
+            "text": "Not a single window on this whole fucking island has a shutter on it.",
+            "author": "Jordan Beaumont Anderson"
+          },
+          {
+            "text": "this is a Christopher Nolan film and no i will not elaborate",
+            "author": "james\ud83d\udcab"
+          },
+          {
+            "text": "Kinda questioning my sanity right now",
+            "author": "Nicopicojr"
+          },
+          {
+            "text": "I like when movies play mindgames with me and they win \u2022_\u2022",
+            "author": "Tatiana Sofia\ud83e\uddfc"
+          },
+          {
+            "text": "and that is why you should always read tripadvisor reviews first",
+            "author": "annabel"
+          },
+          {
+            "text": "damn that band aid was reallyholding on for dear life..",
+            "author": "\ud835\udc58\ud835\udc4e\ud835\udc5f\ud835\udc59\ud835\udc52\ud835\udc56\ud835\udc54\u210e*\u0cc3\u0f04"
+          },
+          {
+            "text": "Wow Teddy\u2019s dream journal must be wild",
+            "author": "annabel"
+          },
+          {
+            "text": "I really relate to Leo in this because I also don't trust anyone that isn't Mark Ruffalo",
+            "author": "shannon"
+          },
+          {
+            "text": "My god, those final 20 minutes. \u201cWhich would be worse, to live as a monster or die as a good man?\u201d Extraordinary aperitivo in Scorsese\u2019s late period regret trilogy, with SILENCE as the stiff gin cocktail and THE IRISHMAN as the fernet digestif. Robert Richardson shoots this like a Klimt fever dream, high contrast Technicolor flourishes subsumed by the blotchy greys and blues on the island\u2014a lighted mind dimmed by personal darkness. I don\u2019t think we appreciate Marty enough and\u2026",
+            "author": "Sean Fennessey"
+          }
+        ]
+      }
+    ],
+    "saturday": [
+      {
+        "id": 253,
+        "date": "2026-12-19",
+        "day": "saturday",
+        "slug": "everything-everywhere-all-at-once",
+        "title": "Everything Everywhere All at Once",
+        "year": 2022,
+        "genres": [
+          "Science Fiction",
+          "Adventure",
+          "Comedy",
+          "Action",
+          "Moving relationship stories",
+          "Humanity and the world around us",
+          "Heartbreaking and moving family drama",
+          "Emotional and heartfelt family dramas",
+          "Powerful stories of heartbreak and suffering",
+          "Heartfelt and sentimental family stories",
+          "Dreamlike, quirky, and surreal storytelling"
+        ],
+        "directors": [
+          "Daniel Scheinert",
+          "Daniel Kwan"
+        ],
+        "cast": [
+          "Michelle Yeoh",
+          "Stephanie Hsu",
+          "Ke Huy Quan",
+          "James Hong",
+          "Jamie Lee Curtis"
+        ],
+        "link": "https://letterboxd.com/film/everything-everywhere-all-at-once/",
+        "poster": "https://a.ltrbxd.com/resized/film-poster/4/7/4/4/7/4/474474-everything-everywhere-all-at-once-0-600-0-900-crop.jpg",
+        "reviews": [
+          {
+            "text": "easily one of the top 5 movies about taxes",
+            "author": "Karsten"
+          },
+          {
+            "text": "rocks just made me cry",
+            "author": "ian"
+          },
+          {
+            "text": "End of evangelion but for people who go to therapy",
+            "author": "\u2022lily\u2022"
+          },
+          {
+            "text": "you know a movie is genius when it pays homage to one of the greatest films of all time,ratatouille",
+            "author": "siobhan"
+          },
+          {
+            "text": "feature length rick and morty ep for new york times readers",
+            "author": "Jude"
+          },
+          {
+            "text": "Giving emotional context to absurdity feels powerful in 2022, to me.",
+            "author": "J.D. Amato"
+          },
+          {
+            "text": "It wants to be Eternal Sunshine directed by Edgar Wright, but it\u2019s Cloud Atlas directed by Deadpool.",
+            "author": "Jeremy"
+          },
+          {
+            "text": "Just found out Awkwafina was originally cast as the daughter and now I\u2019m even more thankful to be in the universe where that didn\u2019t happen.",
+            "author": "ConnorEatsPants"
+          },
+          {
+            "text": "It rules that Jamie Lee Curtis is in this movie and is totally game for so much bonkers stuff. She seems like she'd be fun to hang out with.",
+            "author": "Patrick Willems"
+          },
+          {
+            "text": "michelle yeoh please take me out. on a date or with a baseball bat, your choice.",
+            "author": "Sam \u2600\ufe0f"
+          }
+        ]
+      }
+    ],
+    "sunday": [
+      {
+        "id": 254,
+        "date": "2026-12-20",
+        "day": "sunday",
+        "slug": "mayabazar-1957",
+        "title": "Mayabazar",
+        "year": 1957,
+        "genres": [
+          "Fantasy",
+          "Comedy",
+          "Drama"
+        ],
+        "directors": [
+          "Kadiri Venkata Reddy"
+        ],
+        "cast": [
+          "N.T. Rama Rao",
+          "S. V. Ranga Rao",
+          "Savitri",
+          "Akkineni Nageswara Rao",
+          "Gummadi"
+        ],
+        "link": "https://letterboxd.com/film/mayabazar-1957/",
+        "poster": "https://a.ltrbxd.com/resized/film-poster/1/1/8/1/0/8/118108-mayabazar-0-600-0-900-crop.jpg",
+        "reviews": [
+          {
+            "text": "what a pleasant surprise\u2026 I knew going into this that it drew from one of india\u2019s great epics, and that there was a considerable amount of mythology behind it. I read a little about it beforehand, although of course not enough to understand every relationship and reference.but ultimately, the story itself is fairly accessible. two young people fall in love, one family wants to take over the other, and a marriage that was once perfectly acceptable becomes undesirable.familiar\u2026",
+            "author": "watchedbyadrien"
+          },
+          {
+            "text": "Mahabharata adaptations never disappoint. What truly amazed me is the fact that how simple the storytelling is given its scale and the setting of Mahabharata. Insane VFX for a 1957 film. Even after seven decades it remains one of the greatest telugu movies ever made and also one of the greatest fantasy films ever made.",
+            "author": "Pratham"
+          },
+          {
+            "text": "\u201cThe angels of the heavens bless with their love.\u201dHare Krishna! <3 This is one of my all time favorites.From thefirstline this movie is radiant and expressive. It\u2019s a perfectly balanced story that will make you smile, laugh, and swoon. It\u2019s melodic, poetic, charming, and uplifting! And don\u2019t even get me started on howexquisitely beautifulthis is visually. So ornamental & fantastic. Absolutely breathtaking. It\u2019s soft and dream-like, I could watch this on repeat!!",
+            "author": "solarsydstem"
+          },
+          {
+            "text": "DUSHATACHATUSHATAYAHAHAGAHAHAHA",
+            "author": "Vishnu"
+          },
+          {
+            "text": "Palace intrigue, divine tricks, and boat rides in the moonlight. Reddy achieves a level of free-flowing bliss that I'm so often searching for; my heart sings along to the music, my heart sings with this cinema. As Amal said, there are moments here reminiscent of King Hu. I would also make the comparison to huangmei opera cinema, which also deals with deep expressions of romantic yearning in an august, luxurious ancient setting. There are similar rhythms at play---perhaps as huangmei\u2026",
+            "author": "Augie"
+          },
+          {
+            "text": "it has become a ritual atp to rewatch this everytime i'm home the transitions and technicalities in this never fail to amaze me.kv reddy did so good - he had lie detectors, intrusion detection systems, video calls back then damn i was trying my best to observe all the background actors today, and i couldn't find any whoopsie moments at all given the huge number of actors in more than half the frames.love this movie so much.",
+            "author": "pranathi"
+          },
+          {
+            "text": "aha na pelli anta will be played at my wedding",
+            "author": "thyaleger"
+          },
+          {
+            "text": "KrishnaseeingShakuniinPriyadarshiniis Peak detailing.",
+            "author": "Nikhil Ambati"
+          },
+          {
+            "text": "Ved Vyasa couldn't write those songs for sure,, Hat's off to the Restoration and colourisation team,,",
+            "author": "Laxman"
+          },
+          {
+            "text": "Watched as part of the May 2026 edition ofNarcinema Club [Original BnW version] Contains a playfulness and mirth in its proceedings that have all but gone missing in our movies currently (I'm not that well-versed with present-day Telugu films, but this stands true for Hindi cinema at least). Going through the cast list, I realised this was the first time I was watching some legends of Telugu cinema on screen NT Rama Rao, SV Ranga Rao, Savitri, Nageshwara Rao\u2026",
+            "author": "MrNarci"
+          }
+        ]
+      }
+    ]
+  }
+}
