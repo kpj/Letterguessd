@@ -395,7 +395,7 @@ function initApp() {
 
     function renderAutocomplete(matches, rawQuery) {
         if (!autocompleteList) return;
-        if (!matches || matches.length === 0) {
+        if (isGameOver || !matches || matches.length === 0) {
             closeAutocomplete();
             return;
         }

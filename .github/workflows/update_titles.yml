@@ -28,7 +28,7 @@ jobs:
       - name: Fetch current data branch files
         run: |
           wget -q https://raw.githubusercontent.com/kpj/Letterguessd/data/movie_data.json
-          wget -q https://raw.githubusercontent.com/kpj/Letterguessd/data/history.json || echo '{"games":[]}' > history.json
+          wget -q https://raw.githubusercontent.com/kpj/Letterguessd/data/history.json
           wget -q https://raw.githubusercontent.com/kpj/Letterguessd/data/movie_titles.json || true
 
       - name: Build movie titles catalog
