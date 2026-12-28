@@ -307,6 +307,11 @@ def test_loss_and_last_guess_disabled_buttons(page: Page, dev_server):
     expect(page.locator("#guesses-remaining .highlight")).to_have_text("1")
     expect(page.locator("#skip-button")).to_be_disabled()
     expect(page.locator("#hint-button")).to_be_disabled()
+    expect(page.locator("#guess-prompt")).to_be_visible()
+    expect(page.locator("#guess-prompt")).to_contain_text("Final guess")
+    expect(page.locator("#guess-input")).to_have_attribute(
+        "placeholder", re.compile("Final guess")
+    )
 
     page.fill("#guess-input", "Wrong Movie")
     page.click("#guess-button")
@@ -432,10 +437,13 @@ def test_review_progression_punctuation_and_empty_genres_hint(page: Page, dev_se
     expect(page.locator("#hint-button")).to_be_hidden()
     expect(page.locator(".review-text")).to_have_count(2)
 
-    # Skip reveals review #3
+    # Skip reveals review #3 (the final review) and prompts user to guess
     page.click("#skip-button")
     expect(page.locator(".review-text")).to_have_count(3)
     expect(page.locator(".review-text").nth(2)).to_have_text("Third review clue.")
+    expect(page.locator("#skip-button")).to_be_disabled()
+    expect(page.locator("#guess-prompt")).to_be_visible()
+    expect(page.locator("#guess-prompt")).to_contain_text("No more reviews")
 
     # Empty genres array renders N/A cleanly in hint card
     today_name = date.today().strftime("%A").lower()

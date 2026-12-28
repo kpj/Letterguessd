@@ -301,6 +301,14 @@ header p {
     padding: 1rem 0 max(2rem, env(safe-area-inset-bottom)) 0;
 }
 
+.guess-prompt {
+    text-align: center;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--lb-orange);
+    margin-bottom: 0.5rem;
+}
+
 /* Collapse spacing for small/keyboard-on heights */
 @media (max-height: 550px) {
     .guess-area {

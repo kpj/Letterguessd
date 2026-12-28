@@ -176,6 +176,8 @@
         const autocompleteList = document.getElementById('autocomplete-list');
         const autocompleteWrapper = document.querySelector('.autocomplete-wrapper');
         const skipButton = document.getElementById('skip-button');
+        const guessPrompt = document.getElementById('guess-prompt');
+        const defaultPlaceholder = guessInput ? guessInput.placeholder : 'Guess a movie...';
         const guessesRemainingEl = document.querySelector('#guesses-remaining .highlight');
 
         const endScreen = document.getElementById('end-screen');
@@ -439,6 +441,7 @@
             scrollToBottom(card);
 
             currentReviewIndex++;
+            updateActionControls();
         }
     }
 
@@ -570,6 +573,7 @@
 
     function handleGuess(isSkip = false) {
         if (isGameOver || !gameData) return;
+        if (isSkip && (guessesMade >= MAX_GUESSES - 1 || currentReviewIndex >= gameData.reviews.length)) return;
 
         closeAutocomplete();
         const guess = guessInput.value.trim();
@@ -677,11 +681,42 @@
         scrollToBottom(contentCard);
     }
 
+    function updateActionControls() {
+        const remaining = MAX_GUESSES - guessesMade;
+        const onLastGuess = remaining <= 1;
+        const noMoreReviews = Boolean(gameData && currentReviewIndex >= gameData.reviews.length);
+
+        if (skipButton) {
+            skipButton.disabled = onLastGuess || noMoreReviews || isGameOver;
+            skipButton.title = onLastGuess
+                ? 'Final guess — submit a movie title'
+                : (noMoreReviews ? 'No more reviews left — submit a movie title' : '');
+        }
+        if (hintButton) {
+            hintButton.disabled = onLastGuess || hintRevealed || isGameOver;
+            hintButton.title = onLastGuess ? 'Final guess — submit a movie title' : '';
+        }
+
+        if (guessPrompt && guessInput) {
+            if (!isGameOver && onLastGuess) {
+                guessPrompt.textContent = 'Final guess — enter a movie title to submit!';
+                guessPrompt.classList.remove('hidden');
+                guessInput.placeholder = 'Final guess — enter a movie title...';
+            } else if (!isGameOver && noMoreReviews) {
+                guessPrompt.textContent = 'No more reviews — enter a movie title to guess!';
+                guessPrompt.classList.remove('hidden');
+                guessInput.placeholder = 'Enter a movie title...';
+            } else {
+                guessPrompt.classList.add('hidden');
+                guessInput.placeholder = defaultPlaceholder;
+            }
+        }
+    }
+
     function updateGuessesDisplay() {
         const remaining = MAX_GUESSES - guessesMade;
         guessesRemainingEl.textContent = remaining;
-        if (skipButton) skipButton.disabled = remaining <= 1 || isGameOver;
-        if (hintButton) hintButton.disabled = remaining <= 1 || hintRevealed || isGameOver;
+        updateActionControls();
     }
 
     function endGame(won) {
