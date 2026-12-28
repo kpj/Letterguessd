@@ -34,6 +34,11 @@ uv run scraper.py --no-llm
 ```
 This will generate or update `movie_data.json` with 7 fresh movies.
 
+To build the autocomplete movie titles catalog (`movie_titles.json`) from IMDb's public bulk datasets merged with local game data:
+```bash
+uv run build_titles.py
+```
+
 ### Start the Game
 
 Since this is a static site, you can host it using any local web server. The simplest way is using Python's built-in server:
@@ -51,6 +56,7 @@ Then, open your browser and navigate to:
 A GitHub Action (`.github/workflows/scrape.yml`) runs on a schedule to:
 -   Fetch new movies.
 -   Curate reviews using an LLM.
+-   Build `movie_titles.json` for autocomplete (also runnable standalone via `.github/workflows/update_titles.yml`).
 -   Store the results in a dedicated **`data` branch**.
 
 The hosted app automatically detects its environment and pulls from this branch.
@@ -75,6 +81,6 @@ To enable automated data updates:
 ## Code Formatting
 
 ```bash
-uv run ruff check --select I --fix scraper.py
-uv run ruff format scraper.py
+uv run ruff check --select I --fix .
+uv run ruff format .
 ```
