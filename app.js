@@ -1,7 +1,9 @@
-document.addEventListener('DOMContentLoaded', () => {
+function initApp() {
     const reviewsContainer = document.getElementById('reviews-container');
     const guessForm = document.getElementById('guess-form');
     const guessInput = document.getElementById('guess-input');
+    const autocompleteList = document.getElementById('autocomplete-list');
+    const autocompleteWrapper = document.querySelector('.autocomplete-wrapper');
     const skipButton = document.getElementById('skip-button');
     const guessesRemainingEl = document.querySelector('#guesses-remaining .highlight');
 
@@ -27,6 +29,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const hintButton = document.getElementById('hint-button');
 
     const MAX_GUESSES = 10;
+    const MAX_SUGGESTIONS = 8;
 
     // Game ID system — epoch = 2026-04-10, so ID 1 = April 11 2026
     const EPOCH = new Date(Date.UTC(2026, 3, 10)); // month is 0-indexed
@@ -45,19 +48,28 @@ document.addEventListener('DOMContentLoaded', () => {
     let hintRevealed = false;
     let activeGameId = null;   // the game ID currently being played
 
+    // Autocomplete catalog state
+    let catalogEntries = [];
+    let catalogNormSet = new Set();
+    let currentMatches = [];
+    let activeSuggestionIndex = -1;
+
     // Get the current day name
     function getCurrentDayName() {
         return new Date().toLocaleDateString('en-US', { weekday: 'long' }).toLowerCase();
     }
 
     // Data URLs
-    const isLocal = ['localhost', '127.0.0.1', '[::]', ''].includes(window.location.hostname);
-    const DATA_URL = isLocal
-        ? 'movie_data.json'
-        : 'https://raw.githubusercontent.com/kpj/Letterguessd/data/movie_data.json';
-    const HISTORY_URL = isLocal
-        ? 'history.json'
-        : 'https://raw.githubusercontent.com/kpj/Letterguessd/data/history.json';
+    const isGitHubPages = window.location.hostname.endsWith('.github.io');
+    const DATA_URL = isGitHubPages
+        ? 'https://raw.githubusercontent.com/kpj/Letterguessd/data/movie_data.json'
+        : 'movie_data.json';
+    const HISTORY_URL = isGitHubPages
+        ? 'https://raw.githubusercontent.com/kpj/Letterguessd/data/history.json'
+        : 'history.json';
+    const TITLES_URL = isGitHubPages
+        ? 'https://raw.githubusercontent.com/kpj/Letterguessd/data/movie_titles.json'
+        : 'movie_titles.json';
 
     // Parse requested game ID from URL (?id=N), falling back to today
     const todayId = getGameId(new Date());
@@ -84,6 +96,7 @@ document.addEventListener('DOMContentLoaded', () => {
         gameData = entry;
         activeGameId = entry.id ?? requestedId;
         setGameIdBadge(activeGameId);
+        ensureActiveGameTitleInCatalog();
         initGame();
     }
 
@@ -94,6 +107,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Two-phase data lookup:
     // 1. Current / upcoming game: check movie_data.json for a matching entry by ID.
     // 2. Past game (or unmapped ID): look up in history.json by ID.
+    loadTitleCatalog();
     loadGame(requestedId);
 
     function loadGame(id) {
@@ -231,15 +245,208 @@ document.addEventListener('DOMContentLoaded', () => {
     function normalizeTitle(title) {
         if (!title) return '';
         return title
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
             .toLowerCase()
             .replace(/[^\w\s\d]/gi, '')
             .replace(/\s+/g, ' ')
             .trim();
     }
 
+    function stripLeadingArticle(norm) {
+        return norm.replace(/^(the|a|an)\s+/, '');
+    }
+
+    function addCatalogTitle(title) {
+        if (!title || typeof title !== 'string') return;
+        const cleaned = title.trim();
+        const norm = normalizeTitle(cleaned);
+        if (!norm || catalogNormSet.has(norm)) return;
+        catalogNormSet.add(norm);
+        catalogEntries.push({
+            title: cleaned,
+            norm: norm,
+            normNoArticle: stripLeadingArticle(norm)
+        });
+    }
+
+    function ensureActiveGameTitleInCatalog() {
+        // Only append when the broader catalog loaded so a 404 never leaks a 1-item spoiler list.
+        if (gameData && gameData.title && catalogEntries.length > 0) {
+            addCatalogTitle(gameData.title);
+        }
+    }
+
+    function loadTitleCatalog() {
+        fetch(TITLES_URL)
+            .then(res => {
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                return res.json();
+            })
+            .then(data => {
+                const titles = Array.isArray(data) ? data : (data && Array.isArray(data.titles) ? data.titles : []);
+                catalogEntries = [];
+                catalogNormSet = new Set();
+                for (let i = 0; i < titles.length; i++) {
+                    addCatalogTitle(titles[i]);
+                }
+                ensureActiveGameTitleInCatalog();
+                if (guessInput && document.activeElement === guessInput && guessInput.value.trim()) {
+                    renderAutocomplete(searchMovieTitles(guessInput.value), guessInput.value);
+                }
+            })
+            .catch(err => {
+                console.warn('Title catalog unavailable; autocomplete disabled:', err);
+            });
+    }
+
+    function searchMovieTitles(rawQuery, maxResults = MAX_SUGGESTIONS) {
+        const q = normalizeTitle(rawQuery);
+        if (!q || catalogEntries.length === 0) return [];
+
+        const exact = [];
+        const prefix = [];
+        const wordStart = [];
+        const substring = [];
+        const spaceQuery = ' ' + q;
+
+        for (let i = 0; i < catalogEntries.length; i++) {
+            const entry = catalogEntries[i];
+            if (entry.norm === q || entry.normNoArticle === q) {
+                if (exact.length < maxResults) exact.push(entry.title);
+                if (exact.length >= maxResults) break;
+            } else if (entry.norm.startsWith(q) || entry.normNoArticle.startsWith(q)) {
+                if (prefix.length < maxResults) prefix.push(entry.title);
+            } else if (entry.norm.includes(spaceQuery)) {
+                if (wordStart.length < maxResults) wordStart.push(entry.title);
+            } else if (entry.norm.includes(q)) {
+                if (substring.length < maxResults) substring.push(entry.title);
+            }
+        }
+
+        return [...exact, ...prefix, ...wordStart, ...substring].slice(0, maxResults);
+    }
+
+    function findHighlightRange(title, rawQuery) {
+        const cleanQuery = rawQuery
+            .trim()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase();
+        if (!cleanQuery) return null;
+
+        let mapped = '';
+        const origIndices = [];
+        for (let i = 0; i < title.length; i++) {
+            const normalizedChar = title[i]
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .toLowerCase();
+            for (let j = 0; j < normalizedChar.length; j++) {
+                mapped += normalizedChar[j];
+                origIndices.push(i);
+            }
+        }
+
+        const startIdx = mapped.indexOf(cleanQuery);
+        if (startIdx === -1) return null;
+        const endMappedIdx = startIdx + cleanQuery.length - 1;
+        return {
+            start: origIndices[startIdx],
+            end: origIndices[endMappedIdx] + 1
+        };
+    }
+
+    function closeAutocomplete() {
+        currentMatches = [];
+        activeSuggestionIndex = -1;
+        if (autocompleteList) {
+            autocompleteList.classList.add('hidden');
+            autocompleteList.innerHTML = '';
+        }
+        if (guessInput) {
+            guessInput.setAttribute('aria-expanded', 'false');
+            guessInput.removeAttribute('aria-activedescendant');
+        }
+    }
+
+    function setActiveSuggestion(index) {
+        if (!autocompleteList || currentMatches.length === 0) return;
+        const items = autocompleteList.querySelectorAll('.autocomplete-item');
+        items.forEach((item, idx) => {
+            const isActive = idx === index;
+            item.classList.toggle('is-active', isActive);
+            item.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        });
+        activeSuggestionIndex = index;
+        if (index >= 0 && items[index]) {
+            guessInput.setAttribute('aria-activedescendant', items[index].id);
+            items[index].scrollIntoView({ block: 'nearest' });
+        } else {
+            guessInput.removeAttribute('aria-activedescendant');
+        }
+    }
+
+    function selectSuggestion(title) {
+        guessInput.value = title;
+        closeAutocomplete();
+        guessInput.focus();
+    }
+
+    function renderAutocomplete(matches, rawQuery) {
+        if (!autocompleteList) return;
+        if (!matches || matches.length === 0) {
+            closeAutocomplete();
+            return;
+        }
+
+        currentMatches = matches;
+        activeSuggestionIndex = -1;
+        autocompleteList.innerHTML = '';
+
+        matches.forEach((title, idx) => {
+            const li = document.createElement('li');
+            li.id = `autocomplete-option-${idx}`;
+            li.className = 'autocomplete-item';
+            li.setAttribute('role', 'option');
+            li.setAttribute('aria-selected', 'false');
+
+            const range = findHighlightRange(title, rawQuery);
+            if (range) {
+                if (range.start > 0) {
+                    li.appendChild(document.createTextNode(title.slice(0, range.start)));
+                }
+                const mark = document.createElement('span');
+                mark.className = 'autocomplete-match';
+                mark.textContent = title.slice(range.start, range.end);
+                li.appendChild(mark);
+                if (range.end < title.length) {
+                    li.appendChild(document.createTextNode(title.slice(range.end)));
+                }
+            } else {
+                li.appendChild(document.createTextNode(title));
+            }
+
+            li.addEventListener('mousedown', e => {
+                // Keep focus on the input when clicking a suggestion
+                e.preventDefault();
+            });
+            li.addEventListener('click', () => {
+                selectSuggestion(title);
+            });
+
+            autocompleteList.appendChild(li);
+        });
+
+        autocompleteList.classList.remove('hidden');
+        guessInput.setAttribute('aria-expanded', 'true');
+        guessInput.removeAttribute('aria-activedescendant');
+    }
+
     function handleGuess(isSkip = false) {
         if (isGameOver) return;
 
+        closeAutocomplete();
         const guess = guessInput.value.trim();
         if (!guess && !isSkip) return; // ignore empty submit
 
@@ -372,6 +579,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function endGame(won) {
         isGameOver = true;
         hasWon = won;
+        closeAutocomplete();
         guessArea.classList.add('hidden');
         endScreen.classList.remove('hidden');
 
@@ -430,6 +638,46 @@ document.addEventListener('DOMContentLoaded', () => {
         return `Letterguessd #${id}: ${score}/${MAX_GUESSES}\n${buildSquares()}\n${shareUrl}`;
     }
 
+    guessInput.addEventListener('input', () => {
+        const val = guessInput.value;
+        if (val.trim()) {
+            renderAutocomplete(searchMovieTitles(val), val);
+        } else {
+            closeAutocomplete();
+        }
+    });
+
+    guessInput.addEventListener('keydown', e => {
+        const isOpen = autocompleteList && !autocompleteList.classList.contains('hidden') && currentMatches.length > 0;
+        if (!isOpen) return;
+
+        if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            const nextIndex = activeSuggestionIndex >= currentMatches.length - 1 ? 0 : activeSuggestionIndex + 1;
+            setActiveSuggestion(nextIndex);
+        } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            const prevIndex = activeSuggestionIndex <= 0 ? currentMatches.length - 1 : activeSuggestionIndex - 1;
+            setActiveSuggestion(prevIndex);
+        } else if (e.key === 'Enter') {
+            if (activeSuggestionIndex >= 0) {
+                e.preventDefault();
+                selectSuggestion(currentMatches[activeSuggestionIndex]);
+            } else {
+                closeAutocomplete();
+            }
+        } else if (e.key === 'Escape') {
+            e.preventDefault();
+            closeAutocomplete();
+        }
+    });
+
+    document.addEventListener('click', e => {
+        if (autocompleteWrapper && !autocompleteWrapper.contains(e.target)) {
+            closeAutocomplete();
+        }
+    });
+
     guessForm.addEventListener('submit', e => {
         e.preventDefault();
         handleGuess(false);
@@ -479,4 +727,10 @@ document.addEventListener('DOMContentLoaded', () => {
     window.addEventListener('click', (e) => {
         if (e.target === helpModal) closeHelp();
     });
-});
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initApp);
+} else {
+    initApp();
+}
