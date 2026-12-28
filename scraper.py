@@ -1124,8 +1124,106 @@ class ScraperApp:
         self._save_history()
         logger.success(f"Saved schedule to {self.output_file}.")
 
+    def recurate_games(self, game_ids: list[int]):
+        """Re-scrape and re-curate existing games in history.json (and movie_data.json if present)."""
+        if not game_ids:
+            raise RuntimeError("No game IDs provided for re-curation.")
+
+        unique_ids = list(dict.fromkeys(game_ids))
+        games = self.history.get("games", [])
+        existing_ids = {g.get("id") for g in games}
+        missing_ids = [gid for gid in unique_ids if gid not in existing_ids]
+        if missing_ids:
+            raise RuntimeError(
+                f"Game ID(s) not found in {self.history_file}: {missing_ids}"
+            )
+
+        updated_by_key = {}
+        updated_by_id = {}
+        failed_ids = []
+
+        for game_id in unique_ids:
+            targets = [i for i, g in enumerate(games) if g.get("id") == game_id]
+            game_failed = False
+            for idx in targets:
+                old_entry = games[idx]
+                slug = old_entry["slug"]
+                logger.info(
+                    f"=== Re-curating game #{game_id} ({old_entry.get('title', slug)}) ==="
+                )
+                data = self.provider.provide_movie_data(slug, self.curator)
+                if not data:
+                    logger.error(f"Failed to re-curate game #{game_id} ({slug}).")
+                    game_failed = True
+                    continue
+
+                updated_entry = {
+                    "id": old_entry["id"],
+                    "date": old_entry["date"],
+                    "day": old_entry["day"],
+                    "slug": slug,
+                    **data,
+                }
+                games[idx] = updated_entry
+                updated_by_key[(game_id, slug)] = updated_entry
+                updated_by_id.setdefault(game_id, []).append(updated_entry)
+                logger.success(
+                    f"Re-curated game #{game_id}: {updated_entry['title']} ({updated_entry['year']})."
+                )
+
+            if game_failed:
+                failed_ids.append(game_id)
+
+        if updated_by_key:
+            self._save_history()
+            if os.path.exists(self.output_file):
+                with open(self.output_file, "r", encoding="utf-8") as f:
+                    output_data = json.load(f)
+                movies = output_data.get("movies", {})
+                modified = False
+                for _day_name, entries in movies.items():
+                    if not isinstance(entries, list):
+                        continue
+                    replacements_used = {}
+                    for i, entry in enumerate(entries):
+                        eid = entry.get("id")
+                        eslug = entry.get("slug")
+                        if eslug and (eid, eslug) in updated_by_key:
+                            entries[i] = updated_by_key[(eid, eslug)]
+                            modified = True
+                        elif not eslug and eid in updated_by_id:
+                            pos = replacements_used.get(eid, 0)
+                            repl_list = updated_by_id[eid]
+                            if pos < len(repl_list):
+                                entries[i] = repl_list[pos]
+                                replacements_used[eid] = pos + 1
+                                modified = True
+                if modified:
+                    _write_json_atomic(self.output_file, output_data, indent=2)
+                    logger.success(f"Updated matching games in {self.output_file}.")
+
+        if failed_ids:
+            raise RuntimeError(f"Failed to re-curate game ID(s): {failed_ids}")
+
     def _save_results(self, movies_by_day):
         _write_json_atomic(self.output_file, {"movies": movies_by_day}, indent=2)
+
+
+def _parse_recurate_ids(raw: str) -> list[int]:
+    """Parse a comma-separated list of positive integer game IDs."""
+    ids = []
+    for token in raw.split(","):
+        stripped = token.strip()
+        if not stripped:
+            continue
+        if not stripped.isdigit() or int(stripped) < 1:
+            raise ValueError(
+                f"Invalid game ID '{stripped}': expected positive integers separated by commas."
+            )
+        ids.append(int(stripped))
+    if not ids:
+        raise ValueError("No valid game IDs provided in --recurate-ids.")
+    return ids
 
 
 def main():
@@ -1169,7 +1267,20 @@ def main():
             f"(default: {','.join(FALLBACK_MODELS)}; pass empty string to disable)"
         ),
     )
+    parser.add_argument(
+        "--recurate-ids",
+        type=str,
+        default=None,
+        help="Comma-separated game IDs in history.json to re-scrape and re-curate instead of running the weekly schedule",
+    )
     args = parser.parse_args()
+
+    game_ids = None
+    if args.recurate_ids is not None:
+        try:
+            game_ids = _parse_recurate_ids(args.recurate_ids)
+        except ValueError as e:
+            parser.error(str(e))
 
     dotenv.load_dotenv()
 
@@ -1183,7 +1294,10 @@ def main():
         model=args.model,
         fallback_models=args.fallback_models,
     )
-    app.run()
+    if game_ids is not None:
+        app.recurate_games(game_ids)
+    else:
+        app.run()
 
 
 if __name__ == "__main__":

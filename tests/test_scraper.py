@@ -17,6 +17,7 @@ from scraper import (
     Scraper,
     ScraperApp,
     _parse_fallback_models,
+    _parse_recurate_ids,
     _write_json_atomic,
     harden_scraper,
 )
@@ -1129,3 +1130,168 @@ def test_python_js_game_id_parity():
     js_ids = json.loads(proc.stdout)
     py_ids = [ScraperApp._game_id_for_date(d) for d in dates]
     assert js_ids == py_ids
+
+
+def test_parse_recurate_ids():
+    assert _parse_recurate_ids("200") == [200]
+    assert _parse_recurate_ids(" 200 , 256, 42 ") == [200, 256, 42]
+    assert _parse_recurate_ids("200,,256,") == [200, 256]
+
+    for bad in ["", " , ", "0", "-5", "abc", "200,bad"]:
+        with pytest.raises(ValueError):
+            _parse_recurate_ids(bad)
+
+
+def test_recurate_games_updates_history_and_output(mocker, tmp_path):
+    history_path = tmp_path / "history.json"
+    output_path = tmp_path / "movie_data.json"
+
+    original_game_200 = {
+        "id": 200,
+        "date": "2026-10-27",
+        "day": "tuesday",
+        "slug": "love-of-your-life",
+        "title": "Love of Your Life",
+        "year": 2026,
+        "reviews": [{"text": "old broken review", "author": "old"}],
+    }
+    untouched_game_201 = {
+        "id": 201,
+        "date": "2026-10-28",
+        "day": "wednesday",
+        "slug": "other-film",
+        "title": "Other Film",
+        "year": 2025,
+        "reviews": [{"text": "untouched review", "author": "keep"}],
+    }
+    history_path.write_text(
+        json.dumps({"games": [original_game_200, untouched_game_201]}),
+        encoding="utf-8",
+    )
+    output_path.write_text(
+        json.dumps(
+            {
+                "movies": {
+                    "tuesday": [original_game_200],
+                    "wednesday": [untouched_game_201],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    app = ScraperApp(count=1, no_llm=True)
+    app.history_file = str(history_path)
+    app.output_file = str(output_path)
+    app.history = app._load_history()
+
+    new_reviews = [
+        {"text": f"Fresh curated clue {i}", "author": f"U{i}"} for i in range(10)
+    ]
+    mocker.patch.object(
+        app.provider,
+        "provide_movie_data",
+        return_value={
+            "title": "Love of Your Life",
+            "year": 2026,
+            "genres": ["Romance", "Drama"],
+            "directors": ["Rachel Morrison"],
+            "cast": ["Margaret Qualley"],
+            "link": "https://letterboxd.com/film/love-of-your-life/",
+            "poster": "https://example.com/poster.jpg",
+            "reviews": new_reviews,
+        },
+    )
+
+    app.recurate_games([200])
+
+    saved_history = json.loads(history_path.read_text(encoding="utf-8"))
+    by_id = {g["id"]: g for g in saved_history["games"]}
+    assert by_id[200]["date"] == "2026-10-27"
+    assert by_id[200]["day"] == "tuesday"
+    assert by_id[200]["slug"] == "love-of-your-life"
+    assert by_id[200]["reviews"] == new_reviews
+    assert by_id[201] == untouched_game_201
+
+    saved_output = json.loads(output_path.read_text(encoding="utf-8"))
+    assert saved_output["movies"]["tuesday"][0]["reviews"] == new_reviews
+    assert saved_output["movies"]["wednesday"][0] == untouched_game_201
+
+    # Missing ID raises RuntimeError
+    with pytest.raises(RuntimeError, match="not found"):
+        app.recurate_games([999])
+
+    # Curation failure raises RuntimeError
+    mocker.patch.object(app.provider, "provide_movie_data", return_value=None)
+    with pytest.raises(RuntimeError, match="Failed to re-curate"):
+        app.recurate_games([200])
+
+
+def test_recurate_games_multi_movie_partial_failure(mocker, tmp_path):
+    history_path = tmp_path / "history.json"
+    output_path = tmp_path / "movie_data.json"
+
+    first_movie = {
+        "id": 300,
+        "date": "2027-02-04",
+        "day": "thursday",
+        "slug": "slug-a",
+        "title": "Movie A",
+        "year": 2024,
+        "reviews": [{"text": "old A", "author": "a"}],
+    }
+    second_movie = {
+        "id": 300,
+        "date": "2027-02-04",
+        "day": "thursday",
+        "slug": "slug-b",
+        "title": "Movie B",
+        "year": 2025,
+        "reviews": [{"text": "old B", "author": "b"}],
+    }
+    history_path.write_text(
+        json.dumps({"games": [first_movie, second_movie]}),
+        encoding="utf-8",
+    )
+    output_path.write_text(
+        json.dumps({"movies": {"thursday": [first_movie, second_movie]}}),
+        encoding="utf-8",
+    )
+
+    app = ScraperApp(count=2, no_llm=True)
+    app.history_file = str(history_path)
+    app.output_file = str(output_path)
+    app.history = app._load_history()
+
+    fresh_b = [{"text": f"Fresh B clue {i}", "author": f"B{i}"} for i in range(10)]
+    mocker.patch.object(
+        app.provider,
+        "provide_movie_data",
+        side_effect=lambda slug, _curator: (
+            None
+            if slug == "slug-a"
+            else {
+                "title": "Movie B",
+                "year": 2025,
+                "genres": [],
+                "directors": [],
+                "cast": [],
+                "link": "https://letterboxd.com/film/slug-b/",
+                "poster": "",
+                "reviews": fresh_b,
+            }
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="Failed to re-curate"):
+        app.recurate_games([300])
+
+    saved_history = json.loads(history_path.read_text(encoding="utf-8"))
+    hist_by_slug = {g["slug"]: g for g in saved_history["games"]}
+    assert hist_by_slug["slug-a"] == first_movie
+    assert hist_by_slug["slug-b"]["reviews"] == fresh_b
+
+    saved_output = json.loads(output_path.read_text(encoding="utf-8"))
+    out_by_slug = {g["slug"]: g for g in saved_output["movies"]["thursday"]}
+    assert out_by_slug["slug-a"] == first_movie
+    assert out_by_slug["slug-b"]["reviews"] == fresh_b
