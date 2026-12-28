@@ -3,6 +3,7 @@ import json
 import os
 import random
 import re
+import tempfile
 import textwrap
 import time
 from datetime import date, timedelta
@@ -26,9 +27,29 @@ USER_AGENTS = [
 ]
 
 
+def _write_json_atomic(path, payload, **dump_kwargs):
+    """Write JSON atomically via a temporary file in the target directory."""
+    target_dir = os.path.dirname(os.path.abspath(path))
+    if target_dir:
+        os.makedirs(target_dir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=target_dir, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, **dump_kwargs)
+        os.replace(tmp_path, path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+
 def harden_scraper():
     """Patch letterboxdpy's Scraper with robust, browser-consistent headers."""
     ua = random.choice(USER_AGENTS)
+
+    # Clear stale Chromium Client Hints if switching between browsers
+    for key in ("Sec-Ch-Ua", "Sec-Ch-Ua-Mobile", "Sec-Ch-Ua-Platform"):
+        Scraper.headers.pop(key, None)
 
     # Base headers
     headers = {
@@ -43,11 +64,17 @@ def harden_scraper():
 
     # Only add Client Hints for Chromium-based browsers
     if "Chrome" in ua or "Chromium" in ua:
+        if "Windows" in ua:
+            platform = '"Windows"'
+        elif "Linux" in ua:
+            platform = '"Linux"'
+        else:
+            platform = '"macOS"'
         headers.update(
             {
                 "Sec-Ch-Ua": '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
                 "Sec-Ch-Ua-Mobile": "?0",
-                "Sec-Ch-Ua-Platform": '"Windows"' if "Windows" in ua else '"macOS"',
+                "Sec-Ch-Ua-Platform": platform,
             }
         )
 
@@ -59,9 +86,10 @@ def jitter_sleep(min_s, max_s):
     time.sleep(random.uniform(min_s, max_s))
 
 
-class ReviewSchema(BaseModel):
-    text: str = Field(description="The exact text of the review without modification.")
-    author: str = Field(description="The author of the review.")
+class SelectedReviewsSchema(BaseModel):
+    indices: list[int] = Field(
+        description="Exactly 10 unique 0-based indices from the provided review list, ordered from hardest (index 0) to easiest (index 9)."
+    )
 
 
 class ReviewCurator:
@@ -74,8 +102,15 @@ class ReviewCurator:
         self.model = model
 
     @staticmethod
-    def _is_valid_review(text, author, title, original_texts=None):
-        """Pure validation for a single review. original_texts is for POST-LLM checks."""
+    def _contains_phrase(text_lower: str, phrase: str) -> bool:
+        if not phrase:
+            return False
+        pattern = rf"(?<!\w){re.escape(phrase)}(?!\w)"
+        return re.search(pattern, text_lower) is not None
+
+    @classmethod
+    def _is_valid_review(cls, text, author, title):
+        """Pure validation for a single review."""
         if not text or not isinstance(text, str):
             return False
         if not author or not isinstance(author, str):
@@ -85,13 +120,15 @@ class ReviewCurator:
         t_no_year = re.sub(r"\s*\(\d{4}\)\s*$", "", t_lower).strip()
         review_lower = text.lower()
 
-        # Reject if title is mentioned
-        if t_lower in review_lower or t_no_year in review_lower:
+        # Reject if title is mentioned on word boundaries (safe for short titles like "It", "Up", "Her")
+        if cls._contains_phrase(review_lower, t_no_year):
             return False
 
-        # If original_texts provided, reject if LLM modified the text
-        if original_texts is not None and text not in original_texts:
-            return False
+        # Also reject article-stripped title leaks when non-trivial (e.g. "Matrix" for "The Matrix")
+        t_no_article = re.sub(r"^(the|a|an)\s+", "", t_no_year).strip()
+        if t_no_article != t_no_year and len(t_no_article) >= 4:
+            if cls._contains_phrase(review_lower, t_no_article):
+                return False
 
         return True
 
@@ -103,22 +140,9 @@ class ReviewCurator:
                 valid.append((text, author))
         return valid
 
-    def _post_llm_checks(self, filtered, title, original_texts):
-        """Run post-LLM validation checks on a batch of reviews."""
-        valid = []
-        failed_texts = set()
-        for r in filtered:
-            text, author = r.get("text"), r.get("author")
-            if self._is_valid_review(text, author, title, original_texts):
-                valid.append({"text": text, "author": author})
-            else:
-                if text:
-                    failed_texts.add(text)
-        return valid, failed_texts
-
     def curate_reviews(self, title, year, reviews_data):
-        """Use Gemini AI to select the best 10 puzzle clues from the review pool."""
-        # Pre-filter to save tokens
+        """Use Gemini AI to select the best 10 puzzle clues by index from the review pool."""
+        # Pre-filter the full fetched pool before applying the token-efficiency cap
         working_pool = self._pre_filter_reviews(reviews_data, title)
         logger.debug(
             f"Pre-filtered pool: {len(working_pool)} reviews (was {len(reviews_data)})"
@@ -130,49 +154,45 @@ class ReviewCurator:
             )
             return None
 
-        # Limit to top ~50 reviews to stay token-efficient but catch good reviews
+        # Limit to top ~50 valid reviews to stay token-efficient while keeping good candidates
         working_pool = working_pool[:50]
-        original_texts = {text for text, _ in working_pool}
+        reviews_input = [
+            f"[{i}] Author: {a}\nReview: {t}" for i, (t, a) in enumerate(working_pool)
+        ]
+
+        prompt = textwrap.dedent(f"""\
+            I am building a trivia game where users guess a movie based on its Letterboxd reviews.
+            Movie: {title} ({year})
+
+            Select exactly 10 unique review indices from the list below to serve as puzzle clues.
+
+            CRITICAL CONSTRAINTS:
+            - NO GENERIC PRAISE: Absolutely skip one-liners like "Masterpiece", "10/10", "World-class filmmaking", "Cinematic excellence", or "Great movie". These are useless for trivia.
+            - ENGLISH ONLY: Only select reviews that are written in English.
+            - NO MOVIE TITLE: Skip any review that mentions the title (partial or full).
+            - NO SPOILERS: Skip any review that reveals major plot twists.
+            - NO DUPLICATES: Every returned index must be unique and within [0, {len(working_pool) - 1}].
+            - CHARACTER NAMES: Avoid character names in the first 7 clues. They are okay in clues 8-10.
+            - ACTORS/DIRECTORS: Only allowed in clues 8, 9, and 10 (Easiest clues).
+
+            RANKING (1 = Hardest, 10 = Easiest):
+            - Clues 1-4 (Hard): Focus on unique visual motifs, atmospheric descriptions, or clever "Letterboxd-style" observational humor that doesn't name specifics. Use clues that capture the "flavor" of the film.
+            - Clues 5-7 (Medium): Focus on specific plot premises (without naming roles), genre tropes, or technical praise that relates to the movie's unique identity.
+            - Clues 8-10 (Easy): Iconic/famous quotes, mentions of the director's specific style, or notable actors.
+
+            Reviews to choose from:
+            {"\n\n".join(reviews_input)}
+        """)
 
         max_attempts = 5
         for attempt in range(max_attempts):
-            # Format input for LLM
-            reviews_input = [
-                f"[{i}] Author: {a}\nReview: {t}"
-                for i, (t, a) in enumerate(working_pool)
-            ]
-
-            prompt = textwrap.dedent(f"""\
-                I am building a trivia game where users guess a movie based on its Letterboxd reviews.
-                Movie: {title} ({year})
-
-                Select exactly 10 reviews from the list below to serve as puzzle clues.
-
-                CRITICAL CONSTRAINTS:
-                - NO GENERIC PRAISE: Absolutely skip one-liners like "Masterpiece", "10/10", "World-class filmmaking", "Cinematic excellence", or "Great movie". These are useless for trivia.
-                - ENGLISH ONLY: Only select reviews that are written in English.
-                - NO MOVIE TITLE: Skip any review that mentions the title (partial or full).
-                - NO SPOILERS: Skip any review that reveals major plot twists.
-                - NO MODIFICATION: Do NOT change the text at all. Keep emojis, punctuation, and style exactly as provided.
-                - CHARACTER NAMES: Avoid character names in the first 7 clues. They are okay in clues 8-10.
-                - ACTORS/DIRECTORS: Only allowed in clues 8, 9, and 10 (Easiest clues).
-
-                RANKING (1 = Hardest, 10 = Easiest):
-                - Clues 1-4 (Hard): Focus on unique visual motifs, atmospheric descriptions, or clever "Letterboxd-style" observational humor that doesn't name specifics. Use clues that capture the "flavor" of the film.
-                - Clues 5-7 (Medium): Focus on specific plot premises (without naming roles), genre tropes, or technical praise that relates to the movie's unique identity.
-                - Clues 8-10 (Easy): Iconic/famous quotes, mentions of the director's specific style, or notable actors.
-
-                Reviews to choose from:
-                {"\n\n".join(reviews_input)}
-            """)
-
             try:
                 response = self.client.models.generate_content(
                     model=self.model,
                     contents=prompt,
                     config={
                         "response_mime_type": "application/json",
-                        "response_schema": list[ReviewSchema],
+                        "response_schema": SelectedReviewsSchema,
                     },
                 )
 
@@ -181,31 +201,32 @@ class ReviewCurator:
                         "Empty response from LLM (possibly safety filter)."
                     )
 
-                filtered = json.loads(response.text)
-
-                # Post-LLM checks
-                valid, failed_texts = self._post_llm_checks(
-                    filtered, title, original_texts
+                parsed = json.loads(response.text)
+                raw_indices = (
+                    parsed.get("indices", []) if isinstance(parsed, dict) else []
                 )
 
-                if len(valid) >= 10:
-                    return valid[:10]
+                valid_indices = []
+                seen = set()
+                for idx in raw_indices:
+                    if (
+                        isinstance(idx, int)
+                        and not isinstance(idx, bool)
+                        and 0 <= idx < len(working_pool)
+                        and idx not in seen
+                    ):
+                        seen.add(idx)
+                        valid_indices.append(idx)
 
-                # If count < 10, remove the failed ones from our pool and retry
-                if failed_texts:
-                    logger.warning(
-                        f"Attempt {attempt + 1} rejected {len(failed_texts)} reviews. Retrying..."
-                    )
-                    working_pool = [r for r in working_pool if r[0] not in failed_texts]
-                else:
-                    logger.warning(
-                        f"Attempt {attempt + 1} only returned {len(valid)} reviews (expected 10). Retrying..."
-                    )
+                if len(valid_indices) >= 10:
+                    return [
+                        {"text": working_pool[i][0], "author": working_pool[i][1]}
+                        for i in valid_indices[:10]
+                    ]
 
-                if len(working_pool) < 10:
-                    logger.warning("Working pool exhausted below 10 reviews.")
-                    break
-
+                logger.warning(
+                    f"Attempt {attempt + 1} only returned {len(valid_indices)} valid unique indices (expected 10). Retrying..."
+                )
                 time.sleep(3)
 
             except Exception as e:
@@ -223,13 +244,27 @@ class MovieProvider:
     """Handles low-level Letterboxd fetching and high-level movie data orchestration."""
 
     @staticmethod
+    def _extract_review_text(body) -> str:
+        """Extract review text preserving spaces around <br> and inline tags."""
+        paragraphs = []
+        for p in body.find_all("p"):
+            for br in p.find_all("br"):
+                br.replace_with(" ")
+            cleaned = re.sub(r"\s+", " ", p.get_text()).strip()
+            if cleaned:
+                paragraphs.append(cleaned)
+        return " ".join(paragraphs)
+
+    @staticmethod
     def get_list_slugs(base_url):
-        """Fetch unique movie slugs from a random page and up to 5 subsequent pages."""
+        """Fetch unique movie slugs from up to 6 randomly sampled pages."""
         slugs = set()
         logger.info(f"Finding max pages for {base_url}...")
 
         try:
             dom = Scraper.get_page(base_url)
+        except AccessDeniedError:
+            raise
         except Exception as e:
             logger.error(f"Failed to load base URL {base_url}: {e}")
             return []
@@ -263,12 +298,13 @@ class MovieProvider:
 
             logger.info(f"Fetching slugs from {url}...")
             try:
-                page_dom = Scraper.get_page(url)
+                # Reuse the initial DOM when page 1 is sampled instead of fetching it twice
+                page_dom = dom if page_num == 1 else Scraper.get_page(url)
                 poster_divs = page_dom.select("div[data-target-link]")
                 page_slugs = 0
                 for div in poster_divs:
                     target = div.get("data-target-link", "")
-                    if "film/" in target:
+                    if "/film/" in target:
                         slug = target.strip("/").split("/")[-1]
                         slugs.add(slug)
                         page_slugs += 1
@@ -277,15 +313,18 @@ class MovieProvider:
                 if page_slugs == 0:
                     break
 
-                jitter_sleep(2, 5)
+                if page_num != 1:
+                    jitter_sleep(2, 5)
+            except AccessDeniedError:
+                raise
             except Exception as e:
                 logger.warning(f"Failed to fetch {url}: {e}")
                 break
 
         return list(slugs)
 
-    @staticmethod
-    def fetch_paginated_reviews(movie_slug, max_pages=3):
+    @classmethod
+    def fetch_paginated_reviews(cls, movie_slug, max_pages=3):
         """Fetch multiple pages of all-time popular reviews."""
         reviews_data = []
 
@@ -306,9 +345,7 @@ class MovieProvider:
                     if not body:
                         continue
 
-                    text = " ".join(
-                        [p.get_text(strip=True) for p in body.find_all("p")]
-                    )
+                    text = cls._extract_review_text(body)
 
                     if 20 <= len(text) <= 500 and not any(
                         r[0] == text for r in reviews_data
@@ -319,6 +356,8 @@ class MovieProvider:
                     break
 
                 jitter_sleep(3, 7)
+            except AccessDeniedError:
+                raise
             except Exception as e:
                 logger.error(f"Error: {e}")
                 break
@@ -345,13 +384,17 @@ class MovieProvider:
                 logger.info("Bypassing LLM (fallback to first 10 reviews).")
                 final_reviews = [{"text": t, "author": a} for t, a in reviews[:10]]
             else:
-                final_reviews = curator.curate_reviews(title, year, reviews[:30])
+                final_reviews = curator.curate_reviews(title, year, reviews)
 
             if not final_reviews:
                 return None
 
             genres = (
-                [g["name"] for g in m.genres]
+                [
+                    g["name"]
+                    for g in m.genres
+                    if isinstance(g, dict) and g.get("type", "genre") == "genre"
+                ]
                 if hasattr(m, "genres") and m.genres
                 else []
             )
@@ -418,20 +461,23 @@ class ScraperApp:
     def _load_history(self):
         if os.path.exists(self.history_file):
             try:
-                with open(self.history_file, "r") as f:
-                    return json.load(f)
+                with open(self.history_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
             except Exception as e:
-                logger.warning(f"Failed to load {self.history_file}: {e}")
+                raise RuntimeError(
+                    f"Failed to parse existing {self.history_file}: {e}"
+                ) from e
+            if not isinstance(data, dict) or not isinstance(data.get("games"), list):
+                raise RuntimeError(
+                    f"Invalid {self.history_file}: expected object with 'games' list."
+                )
+            return data
         return {"games": []}
 
     def _save_history(self):
-        try:
-            if "games" in self.history:
-                self.history["games"].sort(key=lambda g: g.get("id", 0))
-            with open(self.history_file, "w") as f:
-                json.dump(self.history, f, indent=2)
-        except Exception as e:
-            logger.error(f"Failed to save {self.history_file}: {e}")
+        if "games" in self.history:
+            self.history["games"].sort(key=lambda g: g.get("id", 0))
+        _write_json_atomic(self.history_file, self.history, indent=2)
 
     @classmethod
     def _target_monday(cls, today: date | None = None, next_week: bool = False) -> date:
@@ -482,15 +528,24 @@ class ScraperApp:
 
     def run(self):
         """Execute the full scraping run."""
+        if self.count < 1:
+            raise RuntimeError(f"count must be >= 1 (got {self.count}).")
+        if not self.days_mapping:
+            raise RuntimeError("Schedule configuration is empty.")
+
         movies_by_day = {}
         used_slugs_this_run = set()
+        slug_cache = {}
+        replaced_game_ids = set()
 
         # Derive used slugs from existing history (no separate field needed)
         used_slugs_history = {g["slug"] for g in self.history.get("games", [])}
 
         for day_name, list_url in self.days_mapping.items():
             logger.info(f"=== Processing for {day_name.capitalize()} ===")
-            slugs = self.provider.get_list_slugs(list_url)
+            if list_url not in slug_cache:
+                slug_cache[list_url] = self.provider.get_list_slugs(list_url)
+            slugs = list(slug_cache[list_url])
             random.shuffle(slugs)
 
             display_date = self._display_date_for_day(
@@ -522,16 +577,12 @@ class ScraperApp:
                     }
                     collected_for_day.append(game_entry)
 
-                    # Update or append in history
+                    # Replace prior entries for this game_id once, then append (supports --count > 1)
                     games = self.history.setdefault("games", [])
-                    existing_idx = next(
-                        (i for i, g in enumerate(games) if g.get("id") == game_id),
-                        None,
-                    )
-                    if existing_idx is not None:
-                        games[existing_idx] = game_entry
-                    else:
-                        games.append(game_entry)
+                    if game_id not in replaced_game_ids:
+                        games[:] = [g for g in games if g.get("id") != game_id]
+                        replaced_game_ids.add(game_id)
+                    games.append(game_entry)
 
                     logger.success(
                         f"Added ({len(collected_for_day)}/{self.count}) for {day_name} [game #{game_id}, {display_date}]."
@@ -553,8 +604,7 @@ class ScraperApp:
         logger.success(f"Saved schedule to {self.output_file}.")
 
     def _save_results(self, movies_by_day):
-        with open(self.output_file, "w") as f:
-            json.dump({"movies": movies_by_day}, f, indent=2)
+        _write_json_atomic(self.output_file, {"movies": movies_by_day}, indent=2)
 
 
 def main():

@@ -283,14 +283,6 @@ header p {
     content: '—';
 }
 
-.hints-container {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 1rem;
-    margin-bottom: 2rem;
-}
-
 .hint-btn {
     background: var(--panel-bg);
     color: var(--text-primary);
@@ -307,6 +299,14 @@ header p {
     bottom: 0;
     background: linear-gradient(to top, var(--bg-color) 80%, transparent);
     padding: 1rem 0 max(2rem, env(safe-area-inset-bottom)) 0;
+}
+
+.guess-prompt {
+    text-align: center;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--lb-orange);
+    margin-bottom: 0.5rem;
 }
 
 /* Collapse spacing for small/keyboard-on heights */
@@ -559,10 +559,18 @@ button:disabled {
 .close-modal {
     position: absolute;
     top: 1rem;
-    right: 1.5rem;
+    right: 1.25rem;
     font-size: 2rem;
     cursor: pointer;
     color: var(--text-primary);
+    background: none;
+    border: none;
+    padding: 0;
+    line-height: 1;
+}
+
+.close-modal:hover {
+    color: var(--text-highlight);
 }
 
 .modal-content h2 {
@@ -618,4 +626,34 @@ button:disabled {
     font-size: 1.1rem;
     font-weight: 700;
     color: var(--lb-blue);
+}
+
+.load-error {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1rem;
+    padding: 2rem 1.5rem;
+    text-align: center;
+    color: var(--text-highlight);
+    background: var(--panel-bg-glass);
+    border: 1px solid rgba(255, 119, 85, 0.35);
+    border-radius: 8px;
+}
+
+@media (max-width: 480px) {
+    .stats-bar {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 0.4rem 0.75rem;
+        font-size: 0.8rem;
+    }
+
+    .timer-container {
+        order: 3;
+        width: 100%;
+        justify-content: center;
+        font-size: 0.75rem;
+    }
 }
