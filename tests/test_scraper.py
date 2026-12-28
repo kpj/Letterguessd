@@ -1,8 +1,20 @@
 import json
 import os
+import subprocess
 from datetime import date
 
-from scraper import MovieProvider, ReviewCurator, ScraperApp
+import pytest
+from bs4 import BeautifulSoup
+from letterboxdpy.core.exceptions import AccessDeniedError
+
+from scraper import (
+    MovieProvider,
+    ReviewCurator,
+    Scraper,
+    ScraperApp,
+    _write_json_atomic,
+    harden_scraper,
+)
 
 
 def test_game_id_logic():
@@ -43,17 +55,21 @@ def test_display_date_for_day(mocker):
     )
 
 
-def test_history_deduplication(mocker, tmp_path):
-    mocker.patch.dict(os.environ, {"GEMINI_API_KEY": "fake-key"})
+def test_history_deduplication_and_multi_count(mocker, tmp_path):
+    mocker.patch("scraper.jitter_sleep")
+    mock_date = mocker.patch("scraper.date")
+    mock_date.today.return_value = date(2026, 4, 12)  # Sunday -> Monday Apr 13 = ID 3
+    mock_date.side_effect = lambda *args, **kwargs: date(*args, **kwargs)
+
     test_history = str(tmp_path / "test_history.json")
-    with open(test_history, "w") as f:
+    with open(test_history, "w", encoding="utf-8") as f:
         json.dump(
             {
                 "games": [
                     {
-                        "id": 1,
-                        "date": "2026-04-11",
-                        "day": "saturday",
+                        "id": 3,
+                        "date": "2026-04-13",
+                        "day": "monday",
                         "slug": "old-slug",
                         "title": "Old Movie",
                     }
@@ -62,48 +78,78 @@ def test_history_deduplication(mocker, tmp_path):
             f,
         )
 
-    app = ScraperApp(count=1, no_llm=True)
+    app = ScraperApp(count=2, no_llm=True)
     app.history_file = test_history
+    app.output_file = str(tmp_path / "movie_data.json")
     app.history = app._load_history()
+    app.days_mapping = {"monday": "http://fake.url/list"}
 
-    # Re-running for ID 1 should replace, not duplicate
-    game_entry = {
-        "id": 1,
-        "date": "2026-04-11",
-        "day": "saturday",
-        "slug": "new-slug",
-        "title": "Updated Movie",
-    }
-    games = app.history.setdefault("games", [])
-    existing_idx = next((i for i, g in enumerate(games) if g.get("id") == 1), None)
-    if existing_idx is not None:
-        games[existing_idx] = game_entry
-    else:
-        games.append(game_entry)
+    mocker.patch.object(
+        app.provider,
+        "get_list_slugs",
+        return_value=["old-slug", "new-slug-1", "new-slug-2"],
+    )
+    mocker.patch.object(
+        app.provider,
+        "provide_movie_data",
+        side_effect=lambda slug, _curator: {
+            "title": f"Title {slug}",
+            "year": 2024,
+            "genres": ["Drama"],
+            "directors": [],
+            "cast": [],
+            "link": f"https://letterboxd.com/film/{slug}/",
+            "poster": "",
+            "reviews": [{"text": "Great clue text here", "author": "User"}] * 10,
+        },
+    )
 
-    app._save_history()
+    app.run()
 
-    with open(test_history) as f:
+    with open(test_history, encoding="utf-8") as f:
         data = json.load(f)
-    assert len(data["games"]) == 1
-    assert data["games"][0]["title"] == "Updated Movie"
+    # Old entry for ID 3 replaced, both new movies for ID 3 preserved
+    assert len(data["games"]) == 2
+    assert {g["slug"] for g in data["games"]} == {"new-slug-1", "new-slug-2"}
+    assert all(g["id"] == 3 for g in data["games"])
 
 
 def test_review_validation():
     curator = ReviewCurator(api_key="fake_key")
-    # Title mentions should be rejected
+    # Title mentions should be rejected (case insensitive)
     assert (
         curator._is_valid_review("I love Inception!", "Author", "Inception (2010)")
         is False
     )
-    # Case insensitive
     assert (
         curator._is_valid_review("inception is great", "Author", "Inception (2010)")
         is False
     )
-    # Normal review
+    # Normal review passes
     assert (
         curator._is_valid_review("A dream within a dream", "Author", "Inception (2010)")
+        is True
+    )
+    # Word-boundary checks avoid starving short titles like "It"
+    assert (
+        curator._is_valid_review("This film is lit and gripping", "Author", "It (2017)")
+        is True
+    )
+    assert (
+        curator._is_valid_review("I watched it yesterday", "Author", "It (2017)")
+        is False
+    )
+    # Article-stripped title leaks are rejected for non-trivial titles
+    assert (
+        curator._is_valid_review(
+            "Enter the Matrix simulation", "Author", "The Matrix (1999)"
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "A bold sci-fi action film", "Author", "The Matrix (1999)"
+        )
         is True
     )
 
@@ -115,8 +161,7 @@ def test_curate_reviews_retry_with_backoff(mocker):
     client = mock_genai.return_value
 
     mock_resp = mocker.MagicMock()
-    clues = [{"text": f"Review clue {i}", "author": f"User {i}"} for i in range(10)]
-    mock_resp.text = json.dumps(clues)
+    mock_resp.text = json.dumps({"indices": list(range(10))})
 
     # First call fails with 503, second call succeeds
     client.models.generate_content.side_effect = [
@@ -130,25 +175,120 @@ def test_curate_reviews_retry_with_backoff(mocker):
 
     assert result is not None
     assert len(result) == 10
+    assert result[0] == {"text": "Review clue 0", "author": "User 0"}
+    assert result[9] == {"text": "Review clue 9", "author": "User 9"}
     assert client.models.generate_content.call_count == 2
     assert (
         client.models.generate_content.call_args_list[0].kwargs["model"]
         == "gemini-flash-lite-latest"
     )
-    assert (
-        client.models.generate_content.call_args_list[1].kwargs["model"]
-        == "gemini-flash-lite-latest"
-    )
     assert mock_sleep.called
 
 
+def test_curate_reviews_deduplicates_and_prefilters_full_pool(mocker):
+    mock_genai = mocker.patch("scraper.genai.Client")
+    mocker.patch("scraper.time.sleep")
+    client = mock_genai.return_value
+
+    bad_resp = mocker.MagicMock()
+    bad_resp.text = json.dumps({"indices": [0, 0, 99, True, 1, 2, 3, 4, 5, 6, 7, 8]})
+    good_resp = mocker.MagicMock()
+    good_resp.text = json.dumps({"indices": [0, 2, 4, 6, 8, 10, 12, 14, 16, 18]})
+    client.models.generate_content.side_effect = [bad_resp, good_resp]
+
+    curator = ReviewCurator(api_key="fake-key")
+    # 35 invalid reviews before 20 valid reviews proves pre-filtering runs before slicing
+    reviews_data = [("I love Inception so much", f"Bad {i}") for i in range(35)] + [
+        (f"Valid dream clue {i}", f"Good {i}") for i in range(20)
+    ]
+    result = curator.curate_reviews("Inception", 2010, reviews_data)
+
+    assert result is not None
+    assert len(result) == 10
+    assert result[0] == {"text": "Valid dream clue 0", "author": "Good 0"}
+    assert result[1] == {"text": "Valid dream clue 2", "author": "Good 2"}
+    assert client.models.generate_content.call_count == 2
+
+
+def test_extract_review_text_keeps_spaces_around_inline_tags():
+    html = (
+        '<div class="body-text">'
+        "<p>From the <em>first</em> line.<br>Second line.</p>"
+        "<p>Final note.</p>"
+        "</div>"
+    )
+    soup = BeautifulSoup(html, "lxml")
+    body = soup.select_one(".body-text")
+    assert (
+        MovieProvider._extract_review_text(body)
+        == "From the first line. Second line. Final note."
+    )
+
+
+def test_provide_movie_data_filters_themes_from_genres(mocker):
+    mocker.patch("scraper.jitter_sleep")
+    mock_movie = mocker.patch("scraper.Movie")
+    m = mock_movie.return_value
+    m.title = "Inglourious Basterds"
+    m.year = 2009
+    m.genres = [
+        {"type": "genre", "name": "War"},
+        {"type": "genre", "name": "Drama"},
+        {"type": "theme", "name": "Nazis and World War II"},
+        {"type": "mini-theme", "name": "Gritty crime"},
+        {"name": "LegacyGenre"},
+    ]
+    m.crew = {"director": [{"name": "Quentin Tarantino"}]}
+    m.cast = [{"name": "Brad Pitt"}]
+    m.poster = "https://example.com/poster.jpg"
+
+    provider = MovieProvider()
+    mocker.patch.object(
+        provider,
+        "fetch_paginated_reviews",
+        return_value=[(f"Clue {i} about the film", f"User {i}") for i in range(12)],
+    )
+
+    data = provider.provide_movie_data("inglourious-basterds", curator=None)
+    assert data is not None
+    assert data["genres"] == ["War", "Drama", "LegacyGenre"]
+
+
+def test_access_denied_propagates(mocker):
+    mocker.patch(
+        "scraper.Scraper.get_page", side_effect=AccessDeniedError("403 forbidden")
+    )
+    with pytest.raises(AccessDeniedError):
+        MovieProvider.get_list_slugs("https://letterboxd.com/films/")
+
+    with pytest.raises(AccessDeniedError):
+        MovieProvider.fetch_paginated_reviews("inception")
+
+
+def test_scraper_app_rejects_corrupt_history_and_empty_schedule(tmp_path):
+    bad_history = tmp_path / "bad_history.json"
+    bad_history.write_text("{not valid json", encoding="utf-8")
+
+    app = ScraperApp(count=1, no_llm=True)
+    app.history_file = str(bad_history)
+    with pytest.raises(RuntimeError, match="Failed to parse existing"):
+        app._load_history()
+
+    app.history_file = str(tmp_path / "missing_history.json")
+    app.days_mapping = {}
+    with pytest.raises(RuntimeError, match="empty"):
+        app.run()
+
+
 def test_full_scrape_integration(mocker, tmp_path):
+    mocker.patch("scraper.jitter_sleep")
+
     # 1. Mock movie data (Letterboxdpy Movie class)
     mock_movie = mocker.patch("scraper.Movie")
     m = mock_movie.return_value
     m.title = "Test Movie"
     m.year = "2024"
-    m.genres = [{"name": "Action"}]
+    m.genres = [{"type": "genre", "name": "Action"}]
     m.crew = {"director": [{"name": "Christopher Nolan"}]}
     m.cast = [{"name": "Leo"}]
     m.poster = "https://example.com/poster.jpg"
@@ -156,61 +296,282 @@ def test_full_scrape_integration(mocker, tmp_path):
     # 2. Mock list slug fetching (Letterboxdpy Scraper.get_page)
     mock_get_page = mocker.patch("scraper.Scraper.get_page")
     mock_dom = mocker.MagicMock()
-    # Mock behavior for pagination and then items
+    # Mock behavior for pagination and then items (page 1 DOM is reused)
     mock_dom.select.side_effect = [
         [],  # paginate-pages
-        [mocker.MagicMock(**{"get.return_value": "/film/test-slug/"})],  # poster divs
+        [
+            mocker.MagicMock(**{"get.return_value": "/film/test-slug-1/"}),
+            mocker.MagicMock(**{"get.return_value": "/film/test-slug-2/"}),
+        ],
     ]
     mock_get_page.return_value = mock_dom
 
-    # 3. Mock Gemini response (google-genai)
+    # 3. Mock Gemini response (google-genai) returning indices
     mock_genai = mocker.patch("scraper.genai.Client")
     client = mock_genai.return_value
     mock_response = mocker.MagicMock()
-    # Return 10 clues that match the input text to pass the "no modified text" check.
-    clues = [{"text": "Text", "author": f"User {i}"} for i in range(10)]
-    mock_response.text = json.dumps(clues)
+    mock_response.text = json.dumps({"indices": list(range(10))})
     client.models.generate_content.return_value = mock_response
 
-    # 4. Setup App
+    # 4. Setup App with duplicate list URL across two days to verify caching
     mocker.patch.dict(os.environ, {"GEMINI_API_KEY": "fake-key-for-testing"})
     test_history = str(tmp_path / "test_history.json")
-
-    # Mock initialization to avoid loading real history.json from disk
     mocker.patch("scraper.ScraperApp._load_history", return_value={"games": []})
 
     app = ScraperApp(count=1, no_llm=False)
     app.history_file = test_history
     app.output_file = str(tmp_path / "test_movie_data.json")
-    app.days_mapping = {"monday": "http://fake.url/list"}
+    app.days_mapping = {
+        "monday": "http://fake.url/list",
+        "tuesday": "http://fake.url/list",
+    }
 
-    # Run loop (Mocking today to be Sunday April 12)
     mock_loop_date = mocker.patch("scraper.date")
     mock_loop_date.today.return_value = date(2026, 4, 12)
     mock_loop_date.side_effect = lambda *args, **kwargs: date(*args, **kwargs)
 
-    # We also need to mock MovieProvider.fetch_paginated_reviews or it will try to hit network
     mocker.patch.object(
         MovieProvider,
         "fetch_paginated_reviews",
-        return_value=[("Text", "Author")] * 20,
+        return_value=[(f"Clue {i}", f"Author {i}") for i in range(20)],
     )
 
     app.run()
-    app._save_history()
 
-    # 5. Assertions
+    # Page 1 fetched once across both days because of slug caching + DOM reuse
+    assert mock_get_page.call_count == 1
     assert os.path.exists(test_history)
-    with open(test_history, "r") as f:
+    with open(test_history, "r", encoding="utf-8") as f:
         data = json.load(f)
 
     assert "games" in data
-    assert len(data["games"]) == 1
-    game = data["games"][0]
-    assert game["id"] == 3  # April 13 is ID 3
-    assert game["title"] == "Test Movie"
-    assert len(game["reviews"]) == 10
-    assert game["slug"] == "test-slug"
+    assert len(data["games"]) == 2
+    assert {g["id"] for g in data["games"]} == {3, 4}
+    assert {g["slug"] for g in data["games"]} == {"test-slug-1", "test-slug-2"}
+    assert all(len(g["reviews"]) == 10 for g in data["games"])
 
-    # Verify used_slugs prevents double-dipping
-    assert "test-slug" in {g["slug"] for g in app.history["games"]}
+
+def test_fetch_paginated_reviews_parsing_bounds_and_pagination(mocker):
+    mocker.patch("scraper.jitter_sleep")
+
+    def make_article(text=None, data_person=None, displayname=None):
+        attrs = f' data-person="{data_person}"' if data_person else ""
+        name_html = (
+            f'<span class="displayname">{displayname}</span>' if displayname else ""
+        )
+        body_html = (
+            f'<div class="body-text"><p>{text}</p></div>' if text is not None else ""
+        )
+        return f'<article class="production-viewing"{attrs}>{name_html}{body_html}</article>'
+
+    # Page 1 has exactly 12 articles so page 2 is fetched
+    page1_articles = [
+        make_article("a" * 19, data_person="TooShort"),  # 19 chars: rejected
+        make_article("b" * 20, data_person="MinBound"),  # 20 chars: accepted
+        make_article("c" * 500, displayname="DisplayAuthor"),  # 500 chars: accepted
+        make_article("d" * 501, data_person="TooLong"),  # 501 chars: rejected
+        make_article(None, data_person="NoBody"),  # missing .body-text: skipped
+        make_article("Duplicate review text across pages", data_person="First"),
+        make_article("Unknown author review clue text"),  # fallback to "Unknown"
+    ] + [
+        make_article(f"Filler valid review number {i:02d}", data_person=f"F{i}")
+        for i in range(5)
+    ]
+    assert len(page1_articles) == 12
+
+    # Page 2 has < 12 articles so pagination stops; includes duplicate of page 1
+    page2_articles = [
+        make_article("Duplicate review text across pages", data_person="Second"),
+        make_article("Unique page two review clue text", data_person="PageTwo"),
+    ]
+
+    page1_dom = BeautifulSoup("".join(page1_articles), "lxml")
+    page2_dom = BeautifulSoup("".join(page2_articles), "lxml")
+    mock_get = mocker.patch(
+        "scraper.Scraper.get_page", side_effect=[page1_dom, page2_dom]
+    )
+
+    reviews = MovieProvider.fetch_paginated_reviews("test-slug", max_pages=3)
+    assert mock_get.call_count == 2
+    by_author = {author: text for text, author in reviews}
+
+    assert "TooShort" not in by_author
+    assert "TooLong" not in by_author
+    assert "NoBody" not in by_author
+    assert "Second" not in by_author
+    assert by_author["MinBound"] == "b" * 20
+    assert by_author["DisplayAuthor"] == "c" * 500
+    assert by_author["First"] == "Duplicate review text across pages"
+    assert by_author["Unknown"] == "Unknown author review clue text"
+    assert by_author["PageTwo"] == "Unique page two review clue text"
+
+
+def test_get_list_slugs_pagination_and_filtering(mocker):
+    mocker.patch("scraper.jitter_sleep")
+    mocker.patch("scraper.random.sample", return_value=[1, 2])
+
+    page1_html = (
+        '<div class="paginate-pages"><a href="/page/1/">1</a><a href="/page/1234/">1,234</a></div>'
+        '<div data-target-link="/film/movie-one/"></div>'
+        '<div data-target-link="/list/not-a-film/"></div>'
+    )
+    page2_html = '<div data-target-link="/film/movie-two/"></div>'
+    mock_get = mocker.patch(
+        "scraper.Scraper.get_page",
+        side_effect=[
+            BeautifulSoup(page1_html, "lxml"),
+            BeautifulSoup(page2_html, "lxml"),
+        ],
+    )
+
+    slugs = MovieProvider.get_list_slugs("https://letterboxd.com/films/")
+    assert mock_get.call_count == 2  # page 1 reused, only page 2 fetched additionally
+    assert set(slugs) == {"movie-one", "movie-two"}
+
+    # Non-numeric pagination falls back to max_page=1 and stops when page_slugs == 0
+    mocker.patch("scraper.random.sample", return_value=[1])
+    bad_page_html = '<div class="paginate-pages"><a href="#">Next</a></div>'
+    mocker.patch(
+        "scraper.Scraper.get_page", return_value=BeautifulSoup(bad_page_html, "lxml")
+    )
+    assert MovieProvider.get_list_slugs("https://letterboxd.com/films/") == []
+
+
+def test_harden_scraper_platform_and_stale_headers(mocker):
+    original_headers = dict(Scraper.headers)
+    try:
+        cases = [
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0 Safari/537.36",
+                '"Windows"',
+            ),
+            (
+                "Mozilla/5.0 (X11; Linux x86_64) Chrome/124.0.0.0 Safari/537.36",
+                '"Linux"',
+            ),
+            (
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/124.0.0.0 Safari/537.36",
+                '"macOS"',
+            ),
+        ]
+        for ua, expected_platform in cases:
+            mocker.patch("scraper.random.choice", return_value=ua)
+            harden_scraper()
+            assert Scraper.headers["Sec-Ch-Ua-Platform"] == expected_platform
+            assert "Sec-Ch-Ua" in Scraper.headers
+
+        # Switching to Firefox strips stale Chromium Client Hints
+        mocker.patch(
+            "scraper.random.choice",
+            return_value="Mozilla/5.0 (X11; Linux x86_64; rv:125.0) Gecko/20100101 Firefox/125.0",
+        )
+        harden_scraper()
+        assert "Sec-Ch-Ua" not in Scraper.headers
+        assert "Sec-Ch-Ua-Mobile" not in Scraper.headers
+        assert "Sec-Ch-Ua-Platform" not in Scraper.headers
+    finally:
+        Scraper.headers.clear()
+        Scraper.headers.update(original_headers)
+
+
+def test_review_curator_edge_cases(mocker):
+    with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
+        ReviewCurator(api_key="")
+
+    mock_genai = mocker.patch("scraper.genai.Client")
+    mocker.patch("scraper.time.sleep")
+    client = mock_genai.return_value
+    curator = ReviewCurator(api_key="fake-key")
+
+    # < 10 valid reviews skips Gemini call entirely
+    short_pool = [(f"Clue {i}", f"U{i}") for i in range(9)]
+    assert curator.curate_reviews("Inception", 2010, short_pool) is None
+    assert client.models.generate_content.call_count == 0
+
+    # Negative index -1 rejected; all 5 failed attempts return None
+    neg_resp = mocker.MagicMock()
+    neg_resp.text = json.dumps({"indices": [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8]})
+    empty_resp = mocker.MagicMock()
+    empty_resp.text = ""
+    client.models.generate_content.side_effect = [
+        neg_resp,
+        empty_resp,
+        RuntimeError("fail 3"),
+        RuntimeError("fail 4"),
+        neg_resp,
+    ]
+    full_pool = [(f"Valid clue {i}", f"U{i}") for i in range(12)]
+    assert curator.curate_reviews("Test Movie", 2024, full_pool) is None
+    assert client.models.generate_content.call_count == 5
+
+
+def test_write_json_atomic_preserves_original_on_error(tmp_path):
+    target = tmp_path / "data.json"
+    target.write_text('{"ok": true}', encoding="utf-8")
+
+    with pytest.raises(TypeError):
+        _write_json_atomic(str(target), {"bad": object()})
+
+    assert target.read_text(encoding="utf-8") == '{"ok": true}'
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_scraper_app_failure_modes(mocker, tmp_path):
+    mocker.patch("scraper.jitter_sleep")
+    history_path = tmp_path / "history.json"
+    output_path = tmp_path / "movie_data.json"
+    history_path.write_text('{"games": [{"id": 1, "slug": "keep"}]}', encoding="utf-8")
+    output_path.write_text('{"movies": {"keep": true}}', encoding="utf-8")
+
+    bad_count = ScraperApp(count=0, no_llm=True)
+    bad_count.days_mapping = {"monday": "http://fake.url/list"}
+    with pytest.raises(RuntimeError, match="count must be >= 1"):
+        bad_count.run()
+
+    app = ScraperApp(count=2, no_llm=True)
+    app.history_file = str(history_path)
+    app.output_file = str(output_path)
+    app.history = app._load_history()
+    app.days_mapping = {"monday": "http://fake.url/list"}
+    mocker.patch.object(app.provider, "get_list_slugs", return_value=["only-one"])
+    mocker.patch.object(app.provider, "provide_movie_data", return_value=None)
+
+    with pytest.raises(RuntimeError, match="Failed to collect 2 movies"):
+        app.run()
+
+    # Existing files untouched when run fails before save
+    assert json.loads(history_path.read_text(encoding="utf-8")) == {
+        "games": [{"id": 1, "slug": "keep"}]
+    }
+    assert json.loads(output_path.read_text(encoding="utf-8")) == {
+        "movies": {"keep": True}
+    }
+
+
+def test_python_js_game_id_parity():
+    dates = [
+        date(2026, 4, 10),  # epoch
+        date(2026, 4, 11),  # day 1
+        date(2026, 3, 8),  # US DST spring forward
+        date(2026, 11, 1),  # US DST fall back
+        date(2026, 12, 31),
+        date(2027, 1, 1),
+        date(2028, 2, 28),
+        date(2028, 2, 29),  # leap day
+        date(2028, 3, 1),
+    ]
+    js_dates = json.dumps([[d.year, d.month, d.day] for d in dates])
+    script = (
+        "const { getGameId } = require('./app.js');"
+        f"const ds = {js_dates};"
+        "console.log(JSON.stringify(ds.map(([y,m,d]) => getGameId(new Date(y, m - 1, d)))));"
+    )
+    proc = subprocess.run(
+        ["node", "-e", script],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    js_ids = json.loads(proc.stdout)
+    py_ids = [ScraperApp._game_id_for_date(d) for d in dates]
+    assert js_ids == py_ids
