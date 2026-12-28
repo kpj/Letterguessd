@@ -1,43 +1,203 @@
-function initApp() {
-    const reviewsContainer = document.getElementById('reviews-container');
-    const guessForm = document.getElementById('guess-form');
-    const guessInput = document.getElementById('guess-input');
-    const autocompleteList = document.getElementById('autocomplete-list');
-    const autocompleteWrapper = document.querySelector('.autocomplete-wrapper');
-    const skipButton = document.getElementById('skip-button');
-    const guessesRemainingEl = document.querySelector('#guesses-remaining .highlight');
-
-    const endScreen = document.getElementById('end-screen');
-    const endTitle = document.getElementById('end-title');
-    const movieTitleLink = document.getElementById('movie-title-link');
-    const movieTitleName = document.getElementById('movie-title');
-    const moviePoster = document.getElementById('movie-poster');
-    const guessArea = document.getElementById('guess-area');
-    const shareButton = document.getElementById('share-button');
-    const shareToast = document.getElementById('share-toast');
-    const sharePreview = document.getElementById('share-preview');
-    const endStats = document.getElementById('end-stats');
-    const timerCountdownEl = document.getElementById('timer-countdown');
-    const gameIdBadge = document.getElementById('game-id-badge');
-    const replayNotice = document.getElementById('replay-notice');
-
-    // Help Modal elements
-    const helpButton = document.getElementById('help-button');
-    const helpModal = document.getElementById('help-modal');
-    const closeHelpBtn = document.getElementById('close-help-btn');
-    const closeModalX = document.querySelector('.close-modal');
-    const hintButton = document.getElementById('hint-button');
-
+(function (exported) {
     const MAX_GUESSES = 10;
     const MAX_SUGGESTIONS = 8;
 
     // Game ID system — epoch = 2026-04-10, so ID 1 = April 11 2026
     const EPOCH = new Date(Date.UTC(2026, 3, 10)); // month is 0-indexed
     const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
     function getGameId(forDate) {
         const d = Date.UTC(forDate.getFullYear(), forDate.getMonth(), forDate.getDate());
         return Math.floor((d - EPOCH) / MS_PER_DAY);
     }
+
+    function normalizeTitle(title) {
+        if (!title) return '';
+        return title
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/&/g, ' and ')
+            .toLowerCase()
+            .replace(/[^\p{L}\p{N}\s]/gu, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    function stripLeadingArticle(norm) {
+        return norm.replace(/^(the|a|an)\s+/, '');
+    }
+
+    function extractSequelTokens(norm) {
+        if (!norm) return '';
+        return norm
+            .split(' ')
+            .filter(tok => /^\d+$/.test(tok) || /^(ii|iii|iv|v|vi|vii|viii|ix|x)$/.test(tok))
+            .join(' ');
+    }
+
+    function levenshteinDistance(a, b) {
+        if (a === b) return 0;
+        if (a.length > b.length) [a, b] = [b, a];
+        const m = a.length;
+        const n = b.length;
+        let prev = new Array(m + 1);
+        let curr = new Array(m + 1);
+        for (let i = 0; i <= m; i++) prev[i] = i;
+        for (let j = 1; j <= n; j++) {
+            curr[0] = j;
+            for (let i = 1; i <= m; i++) {
+                const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+                curr[i] = Math.min(curr[i - 1] + 1, prev[i] + 1, prev[i - 1] + cost);
+            }
+            [prev, curr] = [curr, prev];
+        }
+        return prev[m];
+    }
+
+    function isFuzzyMatch(a, b) {
+        const maxLen = Math.max(a.length, b.length);
+        if (maxLen <= 4) return false;
+        const maxDist = maxLen <= 8 ? 1 : Math.min(3, Math.floor(maxLen * 0.2));
+        return Math.abs(a.length - b.length) <= maxDist && levenshteinDistance(a, b) <= maxDist;
+    }
+
+    function isCorrectGuess(guess, target) {
+        const g = normalizeTitle(guess);
+        const t = normalizeTitle(target);
+        if (!g || !t) return false;
+
+        const gNoArt = stripLeadingArticle(g);
+        const tNoArt = stripLeadingArticle(t);
+        if (g === t || (gNoArt && gNoArt === tNoArt)) return true;
+
+        if (extractSequelTokens(g) !== extractSequelTokens(t)) return false;
+
+        return isFuzzyMatch(g, t) || (gNoArt !== g || tNoArt !== t ? isFuzzyMatch(gNoArt, tNoArt) : false);
+    }
+
+    function appendCatalogTitle(entries, normSet, title) {
+        if (!title || typeof title !== 'string') return;
+        const cleaned = title.trim();
+        const norm = normalizeTitle(cleaned);
+        if (!norm || normSet.has(norm)) return;
+        normSet.add(norm);
+        entries.push({
+            title: cleaned,
+            norm: norm,
+            normNoArticle: stripLeadingArticle(norm)
+        });
+    }
+
+    function buildCatalogEntries(titles) {
+        const entries = [];
+        const normSet = new Set();
+        for (let i = 0; i < titles.length; i++) {
+            appendCatalogTitle(entries, normSet, titles[i]);
+        }
+        return { entries, normSet };
+    }
+
+    function searchCatalog(entries, rawQuery, maxResults = MAX_SUGGESTIONS) {
+        const q = normalizeTitle(rawQuery);
+        if (!q || !entries || entries.length === 0) return [];
+
+        const exact = [];
+        const prefix = [];
+        const wordStart = [];
+        const substring = [];
+        const spaceQuery = ' ' + q;
+
+        for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            if (entry.norm === q || entry.normNoArticle === q) {
+                if (exact.length < maxResults) exact.push(entry.title);
+                if (exact.length >= maxResults) break;
+            } else if (entry.norm.startsWith(q) || entry.normNoArticle.startsWith(q)) {
+                if (prefix.length < maxResults) prefix.push(entry.title);
+            } else if (entry.norm.includes(spaceQuery)) {
+                if (wordStart.length < maxResults) wordStart.push(entry.title);
+            } else if (entry.norm.includes(q)) {
+                if (substring.length < maxResults) substring.push(entry.title);
+            }
+        }
+
+        return [...exact, ...prefix, ...wordStart, ...substring].slice(0, maxResults);
+    }
+
+    function findHighlightRange(title, rawQuery) {
+        const cleanQuery = rawQuery
+            .trim()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase();
+        if (!cleanQuery) return null;
+
+        let mapped = '';
+        const origIndices = [];
+        for (let i = 0; i < title.length; i++) {
+            const normalizedChar = title[i]
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .toLowerCase();
+            for (let j = 0; j < normalizedChar.length; j++) {
+                mapped += normalizedChar[j];
+                origIndices.push(i);
+            }
+        }
+
+        const startIdx = mapped.indexOf(cleanQuery);
+        if (startIdx === -1) return null;
+        const endMappedIdx = startIdx + cleanQuery.length - 1;
+        return {
+            start: origIndices[startIdx],
+            end: origIndices[endMappedIdx] + 1
+        };
+    }
+
+    function buildSquares(history, maxGuesses = MAX_GUESSES) {
+        const squares = [];
+        for (let i = 0; i < maxGuesses; i++) {
+            const h = history[i];
+            if (h) {
+                if (h.type === 'correct') squares.push('🟩');
+                else if (h.type === 'hint') squares.push('🔍');
+                else if (h.type === 'wrong' || h.type === 'skip') squares.push('🟥');
+            } else {
+                squares.push('⬜');
+            }
+        }
+        return squares.join('');
+    }
+
+    function initApp() {
+        const reviewsContainer = document.getElementById('reviews-container');
+        const guessForm = document.getElementById('guess-form');
+        const guessInput = document.getElementById('guess-input');
+        const autocompleteList = document.getElementById('autocomplete-list');
+        const autocompleteWrapper = document.querySelector('.autocomplete-wrapper');
+        const skipButton = document.getElementById('skip-button');
+        const guessesRemainingEl = document.querySelector('#guesses-remaining .highlight');
+
+        const endScreen = document.getElementById('end-screen');
+        const endTitle = document.getElementById('end-title');
+        const movieTitleLink = document.getElementById('movie-title-link');
+        const movieTitleName = document.getElementById('movie-title');
+        const moviePoster = document.getElementById('movie-poster');
+        const guessArea = document.getElementById('guess-area');
+        const shareButton = document.getElementById('share-button');
+        const shareToast = document.getElementById('share-toast');
+        const sharePreview = document.getElementById('share-preview');
+        const endStats = document.getElementById('end-stats');
+        const timerCountdownEl = document.getElementById('timer-countdown');
+        const gameIdBadge = document.getElementById('game-id-badge');
+        const replayNotice = document.getElementById('replay-notice');
+
+        // Help Modal elements
+        const helpButton = document.getElementById('help-button');
+        const helpModal = document.getElementById('help-modal');
+        const closeHelpBtn = document.getElementById('close-help-btn');
+        const closeModalX = document.querySelector('.close-modal');
+        const hintButton = document.getElementById('hint-button');
 
     let gameData = null;       // the selected movie object
     let currentReviewIndex = 0;
@@ -53,43 +213,52 @@ function initApp() {
     let catalogNormSet = new Set();
     let currentMatches = [];
     let activeSuggestionIndex = -1;
-
-    // Get the current day name
-    function getCurrentDayName() {
-        return new Date().toLocaleDateString('en-US', { weekday: 'long' }).toLowerCase();
-    }
+    let autocompleteTimer = null;
+    let rolloverShown = false;
 
     // Data URLs
     const isGitHubPages = window.location.hostname.endsWith('.github.io');
-    const DATA_URL = isGitHubPages
-        ? 'https://raw.githubusercontent.com/kpj/Letterguessd/data/movie_data.json'
-        : 'movie_data.json';
-    const HISTORY_URL = isGitHubPages
-        ? 'https://raw.githubusercontent.com/kpj/Letterguessd/data/history.json'
-        : 'history.json';
-    const TITLES_URL = isGitHubPages
-        ? 'https://raw.githubusercontent.com/kpj/Letterguessd/data/movie_titles.json'
-        : 'movie_titles.json';
+    const pathSegments = window.location.pathname.split('/').filter(Boolean);
+    const repoOwner = isGitHubPages ? window.location.hostname.split('.')[0] : '';
+    const repoName = isGitHubPages ? pathSegments[0] : '';
+    const repoSlug = repoOwner && repoName ? `${repoOwner}/${repoName}` : 'kpj/Letterguessd';
+    const DATA_BASE = `https://raw.githubusercontent.com/${repoSlug}/data/`;
+    const DATA_URL = isGitHubPages ? `${DATA_BASE}movie_data.json` : 'movie_data.json';
+    const HISTORY_URL = isGitHubPages ? `${DATA_BASE}history.json` : 'history.json';
+    const TITLES_URL = isGitHubPages ? `${DATA_BASE}movie_titles.json` : 'movie_titles.json';
 
     // Parse requested game ID from URL (?id=N), falling back to today
     const todayId = getGameId(new Date());
     const urlParams = new URLSearchParams(window.location.search);
-    const requestedId = urlParams.has('id') ? parseInt(urlParams.get('id'), 10) : todayId;
-    const isToday = requestedId === todayId;
+    const rawId = urlParams.get('id');
+    const hasValidIdParam = !urlParams.has('id') || (rawId !== null && /^\d+$/.test(rawId));
+    const requestedId = urlParams.has('id') ? (hasValidIdParam ? parseInt(rawId, 10) : null) : todayId;
 
     function setGameIdBadge(id) {
-        if (gameIdBadge && id !== null) gameIdBadge.textContent = `Game #${id}`;
+        if (gameIdBadge && Number.isInteger(id)) gameIdBadge.textContent = `Game #${id}`;
+    }
+
+    function showNotice(text, linkText = 'Play Today') {
+        if (!replayNotice) return;
+        replayNotice.textContent = '';
+
+        const span = document.createElement('span');
+        span.textContent = text;
+        const link = document.createElement('a');
+        link.href = window.location.pathname;
+        link.className = 'today-link';
+        link.textContent = linkText;
+
+        replayNotice.appendChild(span);
+        replayNotice.appendChild(link);
+        replayNotice.classList.remove('hidden');
     }
 
     function setReplayNotice(gameEntry) {
-        if (!replayNotice) return;
         const d = new Date(gameEntry.date + 'T00:00:00Z');
         const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
-        replayNotice.innerHTML = `
-            <span>Replaying game from ${label}</span>
-            <a href="${window.location.pathname}" class="today-link">Play Today</a>
-        `;
-        replayNotice.classList.remove('hidden');
+        const prefix = (gameEntry.id ?? requestedId) > todayId ? 'Previewing game from' : 'Replaying game from';
+        showNotice(`${prefix} ${label}`);
     }
 
     function initFromData(entry) {
@@ -102,17 +271,41 @@ function initApp() {
 
     function showLoadError(msg) {
         console.error('Game Load Error:', msg);
+        if (guessArea) guessArea.classList.add('hidden');
+        if (!reviewsContainer) return;
+
+        reviewsContainer.textContent = '';
+        const box = document.createElement('div');
+        box.className = 'load-error';
+
+        const p = document.createElement('p');
+        p.textContent = msg;
+        const link = document.createElement('a');
+        link.href = window.location.pathname;
+        link.className = 'today-link';
+        link.textContent = 'Play Today';
+
+        box.appendChild(p);
+        box.appendChild(link);
+        reviewsContainer.appendChild(box);
     }
 
     // Two-phase data lookup:
     // 1. Current / upcoming game: check movie_data.json for a matching entry by ID.
     // 2. Past game (or unmapped ID): look up in history.json by ID.
     loadTitleCatalog();
-    loadGame(requestedId);
+    if (!hasValidIdParam) {
+        showLoadError('Invalid game ID.');
+    } else {
+        loadGame(requestedId);
+    }
 
     function loadGame(id) {
         fetch(DATA_URL)
-            .then(res => res.json())
+            .then(res => {
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                return res.json();
+            })
             .then(data => {
                 let entry = null;
 
@@ -159,7 +352,10 @@ function initApp() {
     function loadFromHistory(id) {
         setGameIdBadge(id);
         fetch(HISTORY_URL)
-            .then(res => res.json())
+            .then(res => {
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                return res.json();
+            })
             .then(data => {
                 const games = data.games || [];
                 const entry = games.find(g => g.id === id);
@@ -176,6 +372,10 @@ function initApp() {
     function startTimer() {
         function updateTimer() {
             const now = new Date();
+            if (!rolloverShown && requestedId === todayId && getGameId(now) !== todayId) {
+                rolloverShown = true;
+                showNotice('A new daily movie is available!', 'Load Today');
+            }
             // Next midnight in local time
             const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
             const diff = tomorrow - now;
@@ -226,7 +426,7 @@ function initApp() {
 
             const textEl = document.createElement('div');
             textEl.className = 'review-text';
-            textEl.innerHTML = review.text;
+            textEl.textContent = review.text;
 
             const authorEl = document.createElement('div');
             authorEl.className = 'review-author';
@@ -242,32 +442,8 @@ function initApp() {
         }
     }
 
-    function normalizeTitle(title) {
-        if (!title) return '';
-        return title
-            .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '')
-            .toLowerCase()
-            .replace(/[^\w\s\d]/gi, '')
-            .replace(/\s+/g, ' ')
-            .trim();
-    }
-
-    function stripLeadingArticle(norm) {
-        return norm.replace(/^(the|a|an)\s+/, '');
-    }
-
     function addCatalogTitle(title) {
-        if (!title || typeof title !== 'string') return;
-        const cleaned = title.trim();
-        const norm = normalizeTitle(cleaned);
-        if (!norm || catalogNormSet.has(norm)) return;
-        catalogNormSet.add(norm);
-        catalogEntries.push({
-            title: cleaned,
-            norm: norm,
-            normNoArticle: stripLeadingArticle(norm)
-        });
+        appendCatalogTitle(catalogEntries, catalogNormSet, title);
     }
 
     function ensureActiveGameTitleInCatalog() {
@@ -285,11 +461,9 @@ function initApp() {
             })
             .then(data => {
                 const titles = Array.isArray(data) ? data : (data && Array.isArray(data.titles) ? data.titles : []);
-                catalogEntries = [];
-                catalogNormSet = new Set();
-                for (let i = 0; i < titles.length; i++) {
-                    addCatalogTitle(titles[i]);
-                }
+                const built = buildCatalogEntries(titles);
+                catalogEntries = built.entries;
+                catalogNormSet = built.normSet;
                 ensureActiveGameTitleInCatalog();
                 if (guessInput && document.activeElement === guessInput && guessInput.value.trim()) {
                     renderAutocomplete(searchMovieTitles(guessInput.value), guessInput.value);
@@ -301,68 +475,19 @@ function initApp() {
     }
 
     function searchMovieTitles(rawQuery, maxResults = MAX_SUGGESTIONS) {
-        const q = normalizeTitle(rawQuery);
-        if (!q || catalogEntries.length === 0) return [];
-
-        const exact = [];
-        const prefix = [];
-        const wordStart = [];
-        const substring = [];
-        const spaceQuery = ' ' + q;
-
-        for (let i = 0; i < catalogEntries.length; i++) {
-            const entry = catalogEntries[i];
-            if (entry.norm === q || entry.normNoArticle === q) {
-                if (exact.length < maxResults) exact.push(entry.title);
-                if (exact.length >= maxResults) break;
-            } else if (entry.norm.startsWith(q) || entry.normNoArticle.startsWith(q)) {
-                if (prefix.length < maxResults) prefix.push(entry.title);
-            } else if (entry.norm.includes(spaceQuery)) {
-                if (wordStart.length < maxResults) wordStart.push(entry.title);
-            } else if (entry.norm.includes(q)) {
-                if (substring.length < maxResults) substring.push(entry.title);
-            }
-        }
-
-        return [...exact, ...prefix, ...wordStart, ...substring].slice(0, maxResults);
-    }
-
-    function findHighlightRange(title, rawQuery) {
-        const cleanQuery = rawQuery
-            .trim()
-            .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '')
-            .toLowerCase();
-        if (!cleanQuery) return null;
-
-        let mapped = '';
-        const origIndices = [];
-        for (let i = 0; i < title.length; i++) {
-            const normalizedChar = title[i]
-                .normalize('NFD')
-                .replace(/[\u0300-\u036f]/g, '')
-                .toLowerCase();
-            for (let j = 0; j < normalizedChar.length; j++) {
-                mapped += normalizedChar[j];
-                origIndices.push(i);
-            }
-        }
-
-        const startIdx = mapped.indexOf(cleanQuery);
-        if (startIdx === -1) return null;
-        const endMappedIdx = startIdx + cleanQuery.length - 1;
-        return {
-            start: origIndices[startIdx],
-            end: origIndices[endMappedIdx] + 1
-        };
+        return searchCatalog(catalogEntries, rawQuery, maxResults);
     }
 
     function closeAutocomplete() {
+        if (autocompleteTimer) {
+            clearTimeout(autocompleteTimer);
+            autocompleteTimer = null;
+        }
         currentMatches = [];
         activeSuggestionIndex = -1;
         if (autocompleteList) {
             autocompleteList.classList.add('hidden');
-            autocompleteList.innerHTML = '';
+            autocompleteList.textContent = '';
         }
         if (guessInput) {
             guessInput.setAttribute('aria-expanded', 'false');
@@ -402,7 +527,7 @@ function initApp() {
 
         currentMatches = matches;
         activeSuggestionIndex = -1;
-        autocompleteList.innerHTML = '';
+        autocompleteList.textContent = '';
 
         matches.forEach((title, idx) => {
             const li = document.createElement('li');
@@ -444,36 +569,16 @@ function initApp() {
     }
 
     function handleGuess(isSkip = false) {
-        if (isGameOver) return;
+        if (isGameOver || !gameData) return;
 
         closeAutocomplete();
         const guess = guessInput.value.trim();
-        if (!guess && !isSkip) return; // ignore empty submit
+        if (!isSkip && !normalizeTitle(guess)) return; // ignore empty or punctuation-only submit
 
         guessesMade++;
         guessInput.value = '';
 
-        const targetTitle = normalizeTitle(gameData.title);
-        const guessedTitle = normalizeTitle(guess);
-
-        let correct = false;
-        if (!isSkip) {
-            // Prioritize absolute matches and valid substrings
-            if (guessedTitle === targetTitle || (guessedTitle.length > 5 && targetTitle.includes(guessedTitle))) {
-                correct = true;
-            } else if (typeof Fuse !== 'undefined') {
-                // Typo tolerance via Fuse.js
-                const fuse = new Fuse([targetTitle], {
-                    includeScore: true,
-                    threshold: 0.3, // 0.0 is perfect match, 1.0 is anything
-                    ignoreLocation: true
-                });
-                const result = fuse.search(guessedTitle);
-                if (result.length > 0) {
-                    correct = true;
-                }
-            }
-        }
+        const correct = !isSkip && isCorrectGuess(guess, gameData.title);
 
         guessHistory.push({
             type: correct ? 'correct' : isSkip ? 'skip' : 'wrong',
@@ -508,18 +613,30 @@ function initApp() {
             return;
         }
 
-
-
         if (currentReviewIndex < gameData.reviews.length) {
             revealNextReview();
         }
+    }
 
-        // Show hints after the first interaction
-        if (hintsContainer) hintsContainer.classList.remove('hidden');
+    function createHintItem(labelText, valueText) {
+        const item = document.createElement('div');
+        item.className = 'hint-item';
+
+        const label = document.createElement('span');
+        label.className = 'hint-label';
+        label.textContent = labelText;
+
+        const value = document.createElement('span');
+        value.className = 'hint-value';
+        value.textContent = String(valueText);
+
+        item.appendChild(label);
+        item.appendChild(value);
+        return item;
     }
 
     function handleHint() {
-        if (isGameOver || hintRevealed || guessesMade >= MAX_GUESSES - 1) return;
+        if (isGameOver || !gameData || hintRevealed || guessesMade >= MAX_GUESSES - 1) return;
 
         guessesMade++;
         hintRevealed = true;
@@ -530,56 +647,48 @@ function initApp() {
             title: 'Extra Hint'
         });
 
-        const genres = gameData.genres.slice(0, 3).join(', ') || 'N/A';
+        const genres = (gameData.genres || []).slice(0, 3).join(', ') || 'N/A';
         const year = gameData.year || 'N/A';
 
         // 1. Action Card (Small pill)
         const statusCard = document.createElement('div');
         statusCard.className = 'guess-card is-hint';
-        statusCard.innerHTML = `
-            <span class="guess-status">💡</span>
-            <span>Extra Hint</span>
-        `;
+        const statusIcon = document.createElement('span');
+        statusIcon.className = 'guess-status';
+        statusIcon.textContent = '💡';
+        const statusLabel = document.createElement('span');
+        statusLabel.textContent = 'Extra Hint';
+        statusCard.appendChild(statusIcon);
+        statusCard.appendChild(statusLabel);
         reviewsContainer.appendChild(statusCard);
 
         // 2. Content Card (Main boxed layout)
         const contentCard = document.createElement('div');
         contentCard.className = 'review-card hint-card';
-        contentCard.innerHTML = `
-            <div class="hint-display">
-                <div class="hint-item">
-                    <span class="hint-label">Release Year</span>
-                    <span class="hint-value">${year}</span>
-                </div>
-                <div class="hint-item">
-                    <span class="hint-label">Genres</span>
-                    <span class="hint-value">${genres}</span>
-                </div>
-            </div>
-        `;
+        const hintDisplay = document.createElement('div');
+        hintDisplay.className = 'hint-display';
+        hintDisplay.appendChild(createHintItem('Release Year', year));
+        hintDisplay.appendChild(createHintItem('Genres', genres));
+        contentCard.appendChild(hintDisplay);
         reviewsContainer.appendChild(contentCard);
 
         hintButton.classList.add('hidden'); // Only one hint allowed
 
         scrollToBottom(contentCard);
-
-        // If we ran out of guesses via hint
-        if (guessesMade >= MAX_GUESSES) {
-            endGame(false);
-        }
-
-        // Feedback
-
     }
 
     function updateGuessesDisplay() {
-        guessesRemainingEl.textContent = MAX_GUESSES - guessesMade;
+        const remaining = MAX_GUESSES - guessesMade;
+        guessesRemainingEl.textContent = remaining;
+        if (skipButton) skipButton.disabled = remaining <= 1 || isGameOver;
+        if (hintButton) hintButton.disabled = remaining <= 1 || hintRevealed || isGameOver;
     }
 
     function endGame(won) {
         isGameOver = true;
         hasWon = won;
         closeAutocomplete();
+        updateGuessesDisplay();
         guessArea.classList.add('hidden');
         endScreen.classList.remove('hidden');
 
@@ -592,7 +701,11 @@ function initApp() {
         }
 
         movieTitleName.textContent = `${gameData.title} (${gameData.year})`;
-        movieTitleLink.href = gameData.link;
+        if (typeof gameData.link === 'string' && /^https?:\/\//i.test(gameData.link)) {
+            movieTitleLink.href = gameData.link;
+        } else {
+            movieTitleLink.removeAttribute('href');
+        }
 
         // Show movie poster if available
         if (gameData.poster) {
@@ -601,10 +714,13 @@ function initApp() {
         }
 
         const guessWord = guessesMade === 1 ? 'guess' : 'guesses';
-        endStats.innerHTML = `<p>You used ${guessesMade} ${guessWord} out of ${MAX_GUESSES}.</p>`;
+        endStats.textContent = '';
+        const statsP = document.createElement('p');
+        statsP.textContent = `You used ${guessesMade} ${guessWord} out of ${MAX_GUESSES}.`;
+        endStats.appendChild(statsP);
 
         // Render the emoji grid inline in the end screen
-        sharePreview.textContent = buildSquares();
+        sharePreview.textContent = buildSquares(guessHistory, MAX_GUESSES);
 
         // Scroll so the top of the result is visible
         setTimeout(() => {
@@ -615,36 +731,28 @@ function initApp() {
         }, 100);
     }
 
-    function buildSquares() {
-        const squares = [];
-        for (let i = 0; i < MAX_GUESSES; i++) {
-            const h = guessHistory[i];
-            if (h) {
-                if (h.type === 'correct') squares.push('🟩');
-                else if (h.type === 'hint') squares.push('🔍');
-                else if (h.type === 'wrong' || h.type === 'skip') squares.push('🟥');
-            } else {
-                squares.push('⬜');
-            }
-        }
-        return squares.join('');
-    }
-
     function generateShareText() {
         const score = hasWon ? guessesMade : 'X';
         const id = activeGameId ?? requestedId;
         const base = window.location.origin + window.location.pathname;
         const shareUrl = `${base}?id=${id}`;
-        return `Letterguessd #${id}: ${score}/${MAX_GUESSES}\n${buildSquares()}\n${shareUrl}`;
+        return `Letterguessd #${id}: ${score}/${MAX_GUESSES}\n${buildSquares(guessHistory, MAX_GUESSES)}\n${shareUrl}`;
     }
 
     guessInput.addEventListener('input', () => {
-        const val = guessInput.value;
-        if (val.trim()) {
-            renderAutocomplete(searchMovieTitles(val), val);
-        } else {
-            closeAutocomplete();
+        if (autocompleteTimer) {
+            clearTimeout(autocompleteTimer);
+            autocompleteTimer = null;
         }
+        const val = guessInput.value;
+        if (!val.trim()) {
+            closeAutocomplete();
+            return;
+        }
+        autocompleteTimer = setTimeout(() => {
+            autocompleteTimer = null;
+            renderAutocomplete(searchMovieTitles(guessInput.value), guessInput.value);
+        }, 60);
     });
 
     guessInput.addEventListener('keydown', e => {
@@ -702,14 +810,21 @@ function initApp() {
                 await navigator.share({ text: text });
                 return;
             } catch (err) {
-                // Fallback to clipboard if share fails or is cancelled
+                if (err && err.name === 'AbortError') return;
+                // Fallback to clipboard if share fails
             }
         }
 
-        navigator.clipboard.writeText(text).then(() => {
-            shareToast.classList.remove('hidden');
-            setTimeout(() => shareToast.classList.add('hidden'), 2500);
-        });
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text)
+                .then(() => {
+                    shareToast.classList.remove('hidden');
+                    setTimeout(() => shareToast.classList.add('hidden'), 2500);
+                })
+                .catch(err => {
+                    console.warn('Clipboard copy failed:', err);
+                });
+        }
     });
 
     // Help Modal Logic
@@ -727,10 +842,38 @@ function initApp() {
     window.addEventListener('click', (e) => {
         if (e.target === helpModal) closeHelp();
     });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && helpModal && !helpModal.classList.contains('hidden')) {
+            closeHelp();
+        }
+    });
 }
 
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initApp);
-} else {
-    initApp();
-}
+    if (exported) {
+        Object.assign(exported, {
+            EPOCH,
+            MS_PER_DAY,
+            MAX_GUESSES,
+            MAX_SUGGESTIONS,
+            getGameId,
+            normalizeTitle,
+            stripLeadingArticle,
+            extractSequelTokens,
+            levenshteinDistance,
+            isFuzzyMatch,
+            isCorrectGuess,
+            buildCatalogEntries,
+            searchCatalog,
+            findHighlightRange,
+            buildSquares
+        });
+    }
+
+    if (typeof document !== 'undefined') {
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', initApp);
+        } else {
+            initApp();
+        }
+    }
+})(typeof module !== 'undefined' && module.exports ? module.exports : null);

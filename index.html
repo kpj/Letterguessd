@@ -9,7 +9,6 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="style.css">
-    <script src="https://cdn.jsdelivr.net/npm/fuse.js@7.0.0/dist/fuse.min.js" defer></script>
     <script src="app.js" defer></script>
 </head>
 
@@ -30,7 +29,7 @@
                     <span class="timer-label">Next movie in:</span>
                     <span id="timer-countdown" class="timer-label">--:--:--</span>
                 </div>
-                <button id="help-button" class="help-btn" title="How to play">?</button>
+                <button type="button" id="help-button" class="help-btn" title="How to play" aria-label="How to play">?</button>
             </div>
             <div id="replay-notice" class="replay-notice hidden"></div>
 
@@ -62,7 +61,7 @@
                         <h3 id="movie-title">Movie Title</h3>
                     </a>
                     <!-- Poster shown after game ends, src filled by app.js -->
-                    <img id="movie-poster" src="" alt="Movie Poster" class="hidden">
+                    <img id="movie-poster" alt="Movie Poster" class="hidden">
                 </div>
                 <div id="end-stats"></div>
                 <div id="share-preview"></div>
@@ -73,10 +72,10 @@
     </div>
 
     <!-- Help Modal -->
-    <div id="help-modal" class="modal hidden">
+    <div id="help-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
         <div class="modal-content glass-panel">
-            <span class="close-modal">&times;</span>
-            <h2>How to Play</h2>
+            <button type="button" class="close-modal" aria-label="Close help">&times;</button>
+            <h2 id="help-modal-title">How to Play</h2>
             <div class="help-steps">
                 <p>1. You are shown a <strong>review</strong> from Letterboxd for a randomly selected movie.</p>
                 <p>2. Try to <strong>guess the title</strong> in the input box.</p>
