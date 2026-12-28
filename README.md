@@ -26,13 +26,15 @@ GEMINI_API_KEY=<key>
 
 Run the scraper to fetch the latest popular movies and curate reviews using Gemini:
 ```bash
-uv run scraper.py --count 7 --url https://letterboxd.com/films/
+uv run scraper.py
 ```
+By default this reads `schedule.yml` and collects `--count 1` movie per day (7 movies for the week). Pass `--count N` to collect `N` movies per day, or `--config <path>` to use a different schedule file.
+
 You can also bypass Gemini AI and use a simple fallback selection (useful for testing):
 ```bash
 uv run scraper.py --no-llm
 ```
-This will generate or update `movie_data.json` with 7 fresh movies.
+This will generate or update `movie_data.json` and `history.json`.
 
 To build the autocomplete movie titles catalog (`movie_titles.json`) from IMDb's public bulk datasets merged with local game data:
 ```bash
@@ -44,7 +46,7 @@ uv run build_titles.py
 Since this is a static site, you can host it using any local web server. The simplest way is using Python's built-in server:
 ```bash
 python3 -m http.server 8000
-````
+```
 Then, open your browser and navigate to:
 **[http://localhost:8000](http://localhost:8000)**
 
