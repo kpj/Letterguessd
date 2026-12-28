@@ -30,6 +30,16 @@ uv run scraper.py
 ```
 By default this reads `schedule.yml` and collects `--count 1` movie per day (7 movies for the week). Pass `--count N` to collect `N` movies per day, or `--config <path>` to use a different schedule file.
 
+You can override the Gemini model (defaults to `gemini-helium`, or `GEMINI_MODEL` env var) and comma-separated fallback chain (`gemini-4-hydrogen,gemini-3.5-flash-lite`; pass `--fallback-model ""` to disable). Gemini requests use a 60s timeout and fail fast on authentication errors:
+```bash
+uv run scraper.py --model gemini-helium --fallback-models gemini-4-hydrogen,gemini-3.5-flash-lite
+```
+
+To re-scrape and re-curate specific existing games in `history.json` (and `movie_data.json` if present) without regenerating the whole week:
+```bash
+uv run scraper.py --recurate-ids 200
+```
+
 You can also bypass Gemini AI and use a simple fallback selection (useful for testing):
 ```bash
 uv run scraper.py --no-llm
