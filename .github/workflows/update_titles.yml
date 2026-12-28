@@ -27,9 +27,12 @@ jobs:
 
       - name: Fetch current data branch files
         run: |
-          wget -q https://raw.githubusercontent.com/kpj/Letterguessd/data/movie_data.json
-          wget -q https://raw.githubusercontent.com/kpj/Letterguessd/data/history.json
-          wget -q https://raw.githubusercontent.com/kpj/Letterguessd/data/movie_titles.json || true
+          git fetch origin data
+          git show origin/data:movie_data.json > movie_data.json
+          git show origin/data:history.json > history.json
+          if git cat-file -e origin/data:movie_titles.json 2>/dev/null; then
+            git show origin/data:movie_titles.json > movie_titles.json
+          fi
 
       - name: Build movie titles catalog
         run: uv run build_titles.py
@@ -38,7 +41,12 @@ jobs:
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout -B data
-          git add movie_data.json history.json movie_titles.json
-          git commit -m "Update movie titles catalog"
-          git push origin data --force
+          git worktree add /tmp/data-branch origin/data
+          cp movie_titles.json /tmp/data-branch/
+          git -C /tmp/data-branch add -f movie_titles.json
+          if git -C /tmp/data-branch diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git -C /tmp/data-branch commit -m "Update movie titles catalog"
+            git -C /tmp/data-branch push origin HEAD:data
+          fi

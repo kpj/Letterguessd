@@ -2,8 +2,14 @@ name: Automated Movie Scrape
 
 on:
   schedule:
-    - cron: '0 18 * * 0' # Runs at 18:00 UTC every Sunday
+    - cron: '0 6 * * 0' # Runs at 06:00 UTC every Sunday (before UTC+14 Monday rollover)
   workflow_dispatch: # Allows manual triggering
+    inputs:
+      next_week:
+        description: 'Target next week instead of the current week (for mid-week runs)'
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: scrape-and-deploy
@@ -27,20 +33,38 @@ jobs:
       - name: Install dependencies
         run: uv sync
 
-      - name: Fetch recent history
+      - name: Fetch recent history from data branch
         run: |
-          wget -q https://raw.githubusercontent.com/kpj/Letterguessd/data/history.json || echo '{"games":[]}' > history.json
-          wget -q https://raw.githubusercontent.com/kpj/Letterguessd/data/movie_titles.json || true
+          if git ls-remote --exit-code --heads origin data >/dev/null 2>&1; then
+            git fetch origin data
+            git show origin/data:history.json > history.json
+            if git cat-file -e origin/data:movie_titles.json 2>/dev/null; then
+              git show origin/data:movie_titles.json > movie_titles.json
+            fi
+          else
+            echo '{"games":[]}' > history.json
+          fi
+          BEFORE_COUNT=$(jq '.games | length' history.json)
+          echo "BEFORE_COUNT=$BEFORE_COUNT" >> "$GITHUB_ENV"
 
       - name: Run scraper
         uses: nick-fields/retry@v4
         with:
           timeout_minutes: 180
           max_attempts: 10
-          command: uv run scraper.py
+          command: uv run scraper.py ${{ inputs.next_week && '--next-week' || '' }}
           retry_on: error
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+      - name: Verify history did not shrink
+        run: |
+          AFTER_COUNT=$(jq '.games | length' history.json)
+          echo "History games count: $BEFORE_COUNT -> $AFTER_COUNT"
+          if [ "$AFTER_COUNT" -lt "$BEFORE_COUNT" ]; then
+            echo "ERROR: history.json shrank from $BEFORE_COUNT to $AFTER_COUNT games!"
+            exit 1
+          fi
 
       - name: Build movie titles catalog
         run: uv run build_titles.py
@@ -49,7 +73,19 @@ jobs:
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout -B data
-          git add movie_data.json history.json movie_titles.json
-          git commit -m "Automated movie data update"
-          git push origin data --force
+          if git ls-remote --exit-code --heads origin data >/dev/null 2>&1; then
+            git fetch origin data
+            git worktree add /tmp/data-branch origin/data
+          else
+            git worktree add --detach /tmp/data-branch
+            git -C /tmp/data-branch checkout --orphan data
+            git -C /tmp/data-branch rm -rf .
+          fi
+          cp movie_data.json history.json movie_titles.json /tmp/data-branch/
+          git -C /tmp/data-branch add -f movie_data.json history.json movie_titles.json
+          if git -C /tmp/data-branch diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git -C /tmp/data-branch commit -m "Automated movie data update"
+            git -C /tmp/data-branch push origin HEAD:data
+          fi
