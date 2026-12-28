@@ -99,6 +99,23 @@ def dev_server(tmp_path_factory):
     with open(tmp_dir / "history.json", "w") as f:
         json.dump(history_data, f)
 
+    # Setup: Create a dummy movie_titles.json catalog for autocomplete
+    titles_data = {
+        "titles": [
+            "Inception",
+            "Incendies",
+            "The Matrix",
+            "The Matrix Reloaded",
+            "The Dark Knight",
+            "Interstellar",
+            "Amélie",
+            "It",
+            "It Follows",
+        ]
+    }
+    with open(tmp_dir / "movie_titles.json", "w", encoding="utf-8") as f:
+        json.dump(titles_data, f, ensure_ascii=False)
+
     # Configure the handler to serve from the temp directory
     handler = functools.partial(SimpleHTTPRequestHandler, directory=str(tmp_dir))
 
@@ -200,3 +217,68 @@ def test_extra_hint_interaction(page: Page, dev_server):
 
     # Verify values (from dummy_data fixture)
     expect(page.locator(".review-card.hint-card")).to_contain_text("2010")
+
+
+def test_autocomplete_click_fills_without_submitting(page: Page, dev_server):
+    page.goto(dev_server)
+
+    # Wait for catalog fetch to complete by typing after load
+    guess_input = page.locator("#guess-input")
+    autocomplete = page.locator("#autocomplete-list")
+
+    guess_input.fill("Inc")
+    expect(autocomplete).to_be_visible()
+    items = autocomplete.locator(".autocomplete-item")
+    expect(items).to_have_text(["Inception", "Incendies"])
+
+    # Click suggestion: should fill input and NOT auto-submit
+    items.first.click()
+    expect(guess_input).to_have_value("Inception")
+    expect(autocomplete).to_be_hidden()
+    expect(page.locator("#guesses-remaining .highlight")).to_have_text("10")
+    expect(page.locator("#end-screen")).to_be_hidden()
+
+    # Explicit submit wins the game
+    page.click("#guess-button")
+    expect(page.locator("#end-screen")).to_be_visible()
+
+
+def test_autocomplete_keyboard_selection(page: Page, dev_server):
+    page.goto(dev_server)
+
+    guess_input = page.locator("#guess-input")
+    autocomplete = page.locator("#autocomplete-list")
+
+    # Article-stripped matching: "mat" matches "The Matrix" first
+    guess_input.fill("mat")
+    expect(autocomplete).to_be_visible()
+    first_item = autocomplete.locator(".autocomplete-item").first
+    expect(first_item).to_have_text("The Matrix")
+
+    # ArrowDown activates first item, Enter fills without submitting
+    guess_input.press("ArrowDown")
+    expect(first_item).to_have_class("autocomplete-item is-active")
+
+    guess_input.press("Enter")
+    expect(guess_input).to_have_value("The Matrix")
+    expect(autocomplete).to_be_hidden()
+    expect(page.locator("#guesses-remaining .highlight")).to_have_text("10")
+
+    # Pressing Enter again submits the wrong guess
+    guess_input.press("Enter")
+    expect(page.locator(".guess-card.is-wrong")).to_be_visible()
+    expect(page.locator("#guesses-remaining .highlight")).to_have_text("9")
+
+
+def test_autocomplete_diacritics_and_escape(page: Page, dev_server):
+    page.goto(dev_server)
+
+    guess_input = page.locator("#guess-input")
+    autocomplete = page.locator("#autocomplete-list")
+
+    guess_input.fill("amelie")
+    expect(autocomplete).to_be_visible()
+    expect(autocomplete.locator(".autocomplete-item")).to_have_text(["Amélie"])
+
+    guess_input.press("Escape")
+    expect(autocomplete).to_be_hidden()
