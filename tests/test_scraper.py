@@ -213,15 +213,15 @@ def test_curate_reviews_deduplicates_and_prefilters_full_pool(mocker):
 def test_extract_review_text_keeps_spaces_around_inline_tags():
     html = (
         '<div class="body-text">'
-        "<p>From the <em>first</em> line.<br>Second line.</p>"
-        "<p>Final note.</p>"
+        "<p>From the <em>first</em>\u200b line.\xa0<br>Second line.</p>"
+        "<p>Final note 👨🏽\u200d🍳.</p>"
         "</div>"
     )
     soup = BeautifulSoup(html, "lxml")
     body = soup.select_one(".body-text")
     assert (
         MovieProvider._extract_review_text(body)
-        == "From the first line. Second line. Final note."
+        == "From the first line. Second line. Final note 👨🏽\u200d🍳."
     )
 
 
@@ -354,35 +354,103 @@ def test_full_scrape_integration(mocker, tmp_path):
 def test_fetch_paginated_reviews_parsing_bounds_and_pagination(mocker):
     mocker.patch("scraper.jitter_sleep")
 
-    def make_article(text=None, data_person=None, displayname=None):
+    def make_article(
+        text=None,
+        data_person=None,
+        displayname=None,
+        body_classes="body-text js-review-body js-collapsible-text",
+        art_classes="production-viewing",
+        rating_html="",
+        extra_body_html="",
+        body_attrs="",
+        inner_body_html=None,
+        pre_body_html="",
+        likes=None,
+    ):
         attrs = f' data-person="{data_person}"' if data_person else ""
         name_html = (
             f'<span class="displayname">{displayname}</span>' if displayname else ""
         )
-        body_html = (
-            f'<div class="body-text"><p>{text}</p></div>' if text is not None else ""
+        if inner_body_html is not None:
+            body_html = (
+                f'<div class="{body_classes}"{body_attrs}>{inner_body_html}</div>'
+            )
+        elif text is not None:
+            body_html = f'<div class="{body_classes}"{body_attrs}><p>{text}</p>{extra_body_html}</div>'
+        else:
+            body_html = ""
+        likes_html = (
+            f'<p class="like-link-target" data-count="{likes}"></p>'
+            if likes is not None
+            else ""
         )
-        return f'<article class="production-viewing"{attrs}>{name_html}{body_html}</article>'
+        return (
+            f'<article class="{art_classes}"{attrs}>'
+            f"{name_html}{rating_html}{pre_body_html}{body_html}{likes_html}</article>"
+        )
 
     # Page 1 has exactly 12 articles so page 2 is fetched
     page1_articles = [
         make_article("a" * 19, data_person="TooShort"),  # 19 chars: rejected
-        make_article("b" * 20, data_person="MinBound"),  # 20 chars: accepted
-        make_article("c" * 500, displayname="DisplayAuthor"),  # 500 chars: accepted
+        make_article(
+            "b" * 20,
+            data_person="MinBound",
+            body_attrs=' lang="en"',
+            likes=5972,
+            rating_html='<span class="inline-rating"><title>★★★★½</title></span>',
+        ),  # 20 chars + js-collapsible-text: accepted, rating 4.5, likes 5972
+        make_article(
+            "c" * 500,
+            displayname="DisplayAuthor",
+            rating_html='<span class="rating rated-9">★★★★½</span>',
+        ),  # 500 chars + missing lang: accepted, rating 4.5
         make_article("d" * 501, data_person="TooLong"),  # 501 chars: rejected
         make_article(None, data_person="NoBody"),  # missing .body-text: skipped
         make_article("Duplicate review text across pages", data_person="First"),
         make_article("Unknown author review clue text"),  # fallback to "Unknown"
-    ] + [
-        make_article(f"Filler valid review number {i:02d}", data_person=f"F{i}")
-        for i in range(5)
+        make_article(
+            "Check out this <a href='https://example.com'>cool edit</a> I made",
+            data_person="HasLink",
+        ),  # paragraph <a> rejected
+        make_article(
+            "Huge plot twist happens in the final act of the film",
+            data_person="LiveSpoiler",
+            pre_body_html='<p class="body-text js-spoiler-container"><em>This review may contain spoilers.</em></p>',
+            body_attrs=' hidden data-js-reveal-on-trigger="spoiler.reveal"',
+        ),  # live spoiler markup rejected
+        make_article(
+            "Wait until you see the ending here really",
+            data_person="HiddenSpoiler",
+            art_classes="production-viewing hidden-spoilers",
+        ),  # hidden-spoilers article rejected
+        make_article(
+            data_person="CollapsedBody",
+            inner_body_html='<div class="collapsed-text"><p>A long essay that got cut off mid sentence here</p></div>',
+        ),  # nested collapsed-text rejected
+        make_article(
+            "w" * 260 + "…",
+            data_person="LongEllipsis",
+        ),  # long trailing … rejected
     ]
     assert len(page1_articles) == 12
 
-    # Page 2 has < 12 articles so pagination stops; includes duplicate of page 1
+    # Page 2 has < 12 articles so pagination stops; includes duplicate, lang="es", and short ellipses
     page2_articles = [
-        make_article("Duplicate review text across pages", data_person="Second"),
+        make_article("duplicate review text across pages", data_person="Second"),
+        make_article(
+            "Esta pelicula es realmente muy buena y triste",
+            data_person="SpanishLang",
+            body_attrs=' lang="es"',
+        ),
         make_article("Unique page two review clue text", data_person="PageTwo"),
+        make_article(
+            "A page-turner. Her and that damn camera…",
+            data_person="ShortEllipsis",
+        ),
+        make_article(
+            "she's bound to snap one of these days...",
+            data_person="AsciiEllipsis",
+        ),
     ]
 
     page1_dom = BeautifulSoup("".join(page1_articles), "lxml")
@@ -391,19 +459,62 @@ def test_fetch_paginated_reviews_parsing_bounds_and_pagination(mocker):
         "scraper.Scraper.get_page", side_effect=[page1_dom, page2_dom]
     )
 
-    reviews = MovieProvider.fetch_paginated_reviews("test-slug", max_pages=3)
+    reviews = MovieProvider.fetch_paginated_reviews("test-slug", max_pages=6)
     assert mock_get.call_count == 2
-    by_author = {author: text for text, author in reviews}
+    by_author = {r["author"]: r for r in reviews}
 
     assert "TooShort" not in by_author
     assert "TooLong" not in by_author
     assert "NoBody" not in by_author
     assert "Second" not in by_author
-    assert by_author["MinBound"] == "b" * 20
-    assert by_author["DisplayAuthor"] == "c" * 500
-    assert by_author["First"] == "Duplicate review text across pages"
-    assert by_author["Unknown"] == "Unknown author review clue text"
-    assert by_author["PageTwo"] == "Unique page two review clue text"
+    assert "HasLink" not in by_author
+    assert "LiveSpoiler" not in by_author
+    assert "HiddenSpoiler" not in by_author
+    assert "CollapsedBody" not in by_author
+    assert "LongEllipsis" not in by_author
+    assert "SpanishLang" not in by_author
+
+    assert by_author["MinBound"]["text"] == "b" * 20
+    assert by_author["MinBound"]["rank"] == 2
+    assert by_author["MinBound"]["likes"] == 5972
+    assert by_author["MinBound"]["rating"] == 4.5
+    assert by_author["DisplayAuthor"]["text"] == "c" * 500
+    assert by_author["DisplayAuthor"]["rating"] == 4.5
+    assert by_author["DisplayAuthor"]["likes"] is None
+    assert by_author["First"]["text"] == "Duplicate review text across pages"
+    assert by_author["Unknown"]["text"] == "Unknown author review clue text"
+    assert by_author["PageTwo"]["text"] == "Unique page two review clue text"
+    assert by_author["PageTwo"]["rank"] == 15
+    assert (
+        by_author["ShortEllipsis"]["text"] == "A page-turner. Her and that damn camera…"
+    )
+    assert (
+        by_author["AsciiEllipsis"]["text"] == "she's bound to snap one of these days..."
+    )
+
+
+def test_fetch_paginated_reviews_stops_at_target_count(mocker):
+    mocker.patch("scraper.jitter_sleep")
+
+    def make_page(page_num):
+        articles = [
+            f'<article class="production-viewing" data-person="P{page_num}U{i}">'
+            f'<div class="body-text"><p>Distinct valid review from page {page_num} item {i:02d}</p></div>'
+            "</article>"
+            for i in range(12)
+        ]
+        return BeautifulSoup("".join(articles), "lxml")
+
+    mock_get = mocker.patch(
+        "scraper.Scraper.get_page",
+        side_effect=[make_page(p) for p in range(1, 7)],
+    )
+
+    reviews = MovieProvider.fetch_paginated_reviews(
+        "popular-film", max_pages=6, target_count=20
+    )
+    assert mock_get.call_count == 2  # 24 collected >= target_count=20
+    assert len(reviews) == 24
 
 
 def test_get_list_slugs_pagination_and_filtering(mocker):

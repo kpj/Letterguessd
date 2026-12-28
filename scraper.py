@@ -17,6 +17,8 @@ from letterboxdpy.movie import Movie
 from loguru import logger
 from pydantic import BaseModel, Field
 
+_INVISIBLE_TEXT_RE = re.compile(r"[\u200b\u200c\ufeff\u00ad]")
+
 USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
@@ -25,6 +27,26 @@ USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:125.0) Gecko/20100101 Firefox/125.0",
 ]
+
+
+def _normalize_review(item) -> dict:
+    """Normalize a review dict or legacy (text, author) tuple into a canonical dict."""
+    if isinstance(item, dict):
+        return {
+            "text": item.get("text"),
+            "author": item.get("author"),
+            "rank": item.get("rank"),
+            "likes": item.get("likes"),
+            "rating": item.get("rating"),
+        }
+    text, author = item
+    return {
+        "text": text,
+        "author": author,
+        "rank": None,
+        "likes": None,
+        "rating": None,
+    }
 
 
 def _write_json_atomic(path, payload, **dump_kwargs):
@@ -135,9 +157,10 @@ class ReviewCurator:
     def _pre_filter_reviews(self, reviews_data, title):
         """Strip out obviously bad reviews before LLM call to save tokens."""
         valid = []
-        for text, author in reviews_data:
-            if self._is_valid_review(text, author, title):
-                valid.append((text, author))
+        for item in reviews_data:
+            review = _normalize_review(item)
+            if self._is_valid_review(review["text"], review["author"], title):
+                valid.append((review["text"], review["author"]))
         return valid
 
     def curate_reviews(self, title, year, reviews_data):
@@ -250,10 +273,84 @@ class MovieProvider:
         for p in body.find_all("p"):
             for br in p.find_all("br"):
                 br.replace_with(" ")
-            cleaned = re.sub(r"\s+", " ", p.get_text()).strip()
+            raw = p.get_text().replace("\xa0", " ")
+            raw = _INVISIBLE_TEXT_RE.sub("", raw)
+            cleaned = re.sub(r"\s+", " ", raw).strip()
             if cleaned:
                 paragraphs.append(cleaned)
         return " ".join(paragraphs)
+
+    @staticmethod
+    def _extract_rating(art) -> float | None:
+        """Extract star rating (0.5-5.0) from a Letterboxd review article if present."""
+        title_el = art.select_one("span.inline-rating title")
+        if title_el:
+            title_text = title_el.get_text()
+            stars = title_text.count("★") + title_text.count("½") * 0.5
+            if stars > 0:
+                return float(stars)
+
+        rating_el = art.select_one("span.rating")
+        if rating_el:
+            for cls_name in rating_el.get("class") or []:
+                match = re.fullmatch(r"rated-(\d+)", cls_name)
+                if match:
+                    return int(match.group(1)) / 2.0
+            rating_text = rating_el.get_text()
+            stars = rating_text.count("★") + rating_text.count("½") * 0.5
+            if stars > 0:
+                return float(stars)
+
+        return None
+
+    @staticmethod
+    def _extract_likes(art) -> int | None:
+        """Extract review like count from Letterboxd's like-link-target data-count attribute."""
+        like_el = art.select_one(".like-link-target[data-count]")
+        if like_el:
+            raw_count = str(like_el.get("data-count", "")).strip()
+            if raw_count.isdigit():
+                return int(raw_count)
+        return None
+
+    @staticmethod
+    def _is_non_english_body(body) -> bool:
+        """Return True when Letterboxd explicitly tags the review body as non-English."""
+        lang = str(body.get("lang") or "").strip().lower()
+        return bool(lang) and not (lang == "en" or lang.startswith("en-"))
+
+    @staticmethod
+    def _is_spoiler_article(art, body) -> bool:
+        """Return True if a review article or body is marked as containing spoilers."""
+        art_classes = set(art.get("class") or [])
+        body_classes = set(body.get("class") or [])
+        spoiler_classes = {"contains-spoilers", "hidden-spoilers"}
+        if (art_classes & spoiler_classes) or (body_classes & spoiler_classes):
+            return True
+        if (
+            body.has_attr("hidden")
+            or body.get("data-js-reveal-on-trigger") == "spoiler.reveal"
+        ):
+            return True
+        return (
+            art.select_one(
+                ".js-spoiler-container, .contains-spoilers, .hidden-spoilers, .js-spoilers"
+            )
+            is not None
+        )
+
+    @staticmethod
+    def _is_truncated_body(body) -> bool:
+        """Return True if a review body appears truncated/collapsed on the listing page."""
+        body_classes = set(body.get("class") or [])
+        if "collapsed-text" in body_classes:
+            return True
+        return body.select_one(".collapsed-text, .more-link") is not None
+
+    @staticmethod
+    def _has_body_links(body) -> bool:
+        """Return True if the review body contains user-authored hyperlinks."""
+        return bool(body.select("p a"))
 
     @staticmethod
     def get_list_slugs(base_url):
@@ -324,9 +421,11 @@ class MovieProvider:
         return list(slugs)
 
     @classmethod
-    def fetch_paginated_reviews(cls, movie_slug, max_pages=3):
-        """Fetch multiple pages of all-time popular reviews."""
+    def fetch_paginated_reviews(cls, movie_slug, max_pages=6, target_count=50):
+        """Fetch multiple pages of all-time popular reviews with rank and rating metadata."""
         reviews_data = []
+        seen_texts = set()
+        raw_rank = 0
 
         for page in range(1, max_pages + 1):
             url = f"https://letterboxd.com/film/{movie_slug}/reviews/by/activity/page/{page}/"
@@ -336,26 +435,50 @@ class MovieProvider:
                 articles = dom.select("article.production-viewing")
 
                 for art in articles:
+                    raw_rank += 1
+                    display_el = art.select_one(".displayname")
                     author = art.get("data-person") or (
-                        art.select_one(".displayname").get_text(strip=True)
-                        if art.select_one(".displayname")
-                        else "Unknown"
+                        display_el.get_text(strip=True) if display_el else "Unknown"
                     )
-                    body = art.select_one(".body-text")
+                    body = art.select_one(".js-review-body") or art.select_one(
+                        ".body-text"
+                    )
                     if not body:
                         continue
 
+                    if cls._is_spoiler_article(art, body):
+                        continue
+                    if cls._is_truncated_body(body):
+                        continue
+                    if cls._has_body_links(body):
+                        continue
+                    if cls._is_non_english_body(body):
+                        continue
+
                     text = cls._extract_review_text(body)
+                    text_lower = text.lower()
+                    if "this review may contain spoilers" in text_lower:
+                        continue
+                    if text.endswith("…") and len(text) >= 250:
+                        continue
 
-                    if 20 <= len(text) <= 500 and not any(
-                        r[0] == text for r in reviews_data
-                    ):
-                        reviews_data.append((text, author))
+                    if 20 <= len(text) <= 500 and text_lower not in seen_texts:
+                        seen_texts.add(text_lower)
+                        reviews_data.append(
+                            {
+                                "text": text,
+                                "author": author,
+                                "rank": raw_rank,
+                                "likes": cls._extract_likes(art),
+                                "rating": cls._extract_rating(art),
+                            }
+                        )
 
-                if len(articles) < 12:
+                if len(reviews_data) >= target_count or len(articles) < 12:
                     break
 
-                jitter_sleep(3, 7)
+                if page < max_pages:
+                    jitter_sleep(3, 7)
             except AccessDeniedError:
                 raise
             except Exception as e:
@@ -380,15 +503,6 @@ class MovieProvider:
                 logger.warning(f"Skipping {title}: insufficient reviews.")
                 return None
 
-            if not curator:
-                logger.info("Bypassing LLM (fallback to first 10 reviews).")
-                final_reviews = [{"text": t, "author": a} for t, a in reviews[:10]]
-            else:
-                final_reviews = curator.curate_reviews(title, year, reviews)
-
-            if not final_reviews:
-                return None
-
             genres = (
                 [
                     g["name"]
@@ -406,6 +520,18 @@ class MovieProvider:
             cast = (
                 [c["name"] for c in m.cast[:5]] if hasattr(m, "cast") and m.cast else []
             )
+
+            if not curator:
+                logger.info("Bypassing LLM (fallback to first 10 reviews).")
+                normalized = [_normalize_review(r) for r in reviews[:10]]
+                final_reviews = [
+                    {"text": r["text"], "author": r["author"]} for r in normalized
+                ]
+            else:
+                final_reviews = curator.curate_reviews(title, year, reviews)
+
+            if not final_reviews:
+                return None
 
             return {
                 "title": title,
