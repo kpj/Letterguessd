@@ -185,3 +185,79 @@ def test_build_titles_catalog_raises_without_cache(mocker, tmp_path):
             movie_data_path=str(tmp_path / "missing_movie_data.json"),
             history_path=str(tmp_path / "missing_history.json"),
         )
+
+
+def test_fetch_imdb_titles_with_retry_remote_vs_local(mocker):
+    from build_titles import _fetch_imdb_titles_with_retry
+
+    mock_sleep = mocker.patch("build_titles.time.sleep")
+    mock_load_votes = mocker.patch(
+        "build_titles.load_votes", side_effect=RuntimeError("boom")
+    )
+
+    with pytest.raises(RuntimeError, match="boom"):
+        _fetch_imdb_titles_with_retry(
+            basics_source="https://example.com/basics.tsv.gz",
+            ratings_source="https://example.com/ratings.tsv.gz",
+            limit=10,
+            min_votes=500,
+        )
+    assert mock_load_votes.call_count == 3
+    assert mock_sleep.call_count == 2
+
+    mock_load_votes.reset_mock()
+    mock_sleep.reset_mock()
+
+    with pytest.raises(RuntimeError, match="boom"):
+        _fetch_imdb_titles_with_retry(
+            basics_source="/tmp/basics.tsv.gz",
+            ratings_source="/tmp/ratings.tsv.gz",
+            limit=10,
+            min_votes=500,
+        )
+    assert mock_load_votes.call_count == 1
+    assert mock_sleep.call_count == 0
+
+
+def test_corrupt_game_files_legacy_cache_and_empty_tsv(tmp_path):
+    from build_titles import load_existing_titles
+
+    bad_movie_data = tmp_path / "movie_data.json"
+    bad_movie_data.write_text("{corrupt", encoding="utf-8")
+    bad_history = tmp_path / "history.json"
+    bad_history.write_text("{corrupt", encoding="utf-8")
+    assert extract_game_titles(str(bad_movie_data), str(bad_history)) == []
+
+    legacy_cache = tmp_path / "legacy_titles.json"
+    legacy_cache.write_text(
+        json.dumps(["Legacy One", "  ", "Legacy Two"]), encoding="utf-8"
+    )
+    assert load_existing_titles(str(legacy_cache)) == ["Legacy One", "Legacy Two"]
+
+    empty_gz = tmp_path / "empty.tsv.gz"
+    _write_tsv_gz(empty_gz, [])
+    with pytest.raises(ValueError, match="Empty ratings dataset"):
+        load_votes(str(empty_gz))
+    with pytest.raises(ValueError, match="Empty basics dataset"):
+        extract_imdb_titles(str(empty_gz), {})
+
+    # End-to-end atomic write leaves no stray .tmp files
+    ratings = tmp_path / "ratings.tsv.gz"
+    basics = tmp_path / "basics.tsv.gz"
+    output = tmp_path / "out_titles.json"
+    _write_tsv_gz(ratings, ["tconst\tnumVotes", "tt0000001\t1000"])
+    _write_tsv_gz(
+        basics,
+        [
+            "tconst\ttitleType\tprimaryTitle\tisAdult",
+            "tt0000001\tmovie\tSolo\t0",
+        ],
+    )
+    build_titles_catalog(
+        output_path=str(output),
+        basics_source=str(basics),
+        ratings_source=str(ratings),
+        movie_data_path=None,
+        history_path=None,
+    )
+    assert list(tmp_path.glob("*.tmp")) == []

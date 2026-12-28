@@ -3,6 +3,7 @@ import gzip
 import io
 import json
 import os
+import tempfile
 import time
 from contextlib import contextmanager
 
@@ -252,13 +253,20 @@ def build_titles_catalog(
     out_dir = os.path.dirname(os.path.abspath(output_path))
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as f:
-        json.dump(
-            {"titles": merged_titles},
-            f,
-            separators=(",", ":"),
-            ensure_ascii=False,
-        )
+    fd, tmp_path = tempfile.mkstemp(dir=out_dir, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(
+                {"titles": merged_titles},
+                f,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            )
+        os.replace(tmp_path, output_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
 
     size_kb = os.path.getsize(output_path) / 1024
     logger.success(
