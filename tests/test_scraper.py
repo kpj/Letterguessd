@@ -8,10 +8,16 @@ from bs4 import BeautifulSoup
 from letterboxdpy.core.exceptions import AccessDeniedError
 
 from scraper import (
+    DEFAULT_LLM_TIMEOUT_MS,
+    DEFAULT_MODEL,
+    FALLBACK_MODELS,
+    GeminiAuthError,
     MovieProvider,
     ReviewCurator,
     Scraper,
     ScraperApp,
+    _parse_fallback_models,
+    _parse_recurate_ids,
     _write_json_atomic,
     harden_scraper,
 )
@@ -114,6 +120,24 @@ def test_history_deduplication_and_multi_count(mocker, tmp_path):
     assert all(g["id"] == 3 for g in data["games"])
 
 
+def _clues_payload(indices_and_difficulties=None, sufficient=True):
+    if indices_and_difficulties is None:
+        indices_and_difficulties = [(i, i + 1) for i in range(10)]
+    return json.dumps(
+        {
+            "sufficient": sufficient,
+            "clues": [
+                {
+                    "index": idx,
+                    "difficulty": diff,
+                    "reason": "Vivid film-specific clue",
+                }
+                for idx, diff in indices_and_difficulties
+            ],
+        }
+    )
+
+
 def test_review_validation():
     curator = ReviewCurator(api_key="fake_key")
     # Title mentions should be rejected (case insensitive)
@@ -132,25 +156,234 @@ def test_review_validation():
     )
     # Word-boundary checks avoid starving short titles like "It"
     assert (
-        curator._is_valid_review("This film is lit and gripping", "Author", "It (2017)")
+        curator._is_valid_review(
+            "This film is lit and gripping throughout", "Author", "It (2017)"
+        )
         is True
     )
     assert (
-        curator._is_valid_review("I watched it yesterday", "Author", "It (2017)")
+        curator._is_valid_review(
+            "I watched it yesterday and loved every scene", "Author", "It (2017)"
+        )
         is False
     )
     # Article-stripped title leaks are rejected for non-trivial titles
     assert (
         curator._is_valid_review(
-            "Enter the Matrix simulation", "Author", "The Matrix (1999)"
+            "Enter the Matrix simulation now", "Author", "The Matrix (1999)"
         )
         is False
     )
     assert (
         curator._is_valid_review(
-            "A bold sci-fi action film", "Author", "The Matrix (1999)"
+            "A bold sci-fi action film with trench coats", "Author", "The Matrix (1999)"
         )
         is True
+    )
+
+
+def test_review_validation_title_segments_and_generic_words():
+    curator = ReviewCurator(api_key="fake_key")
+    # Distinctive franchise/subtitle segments are rejected
+    assert (
+        curator._is_valid_review(
+            "Guy next to me wore a deadpool graphic tee",
+            "Author",
+            "Deadpool & Wolverine",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "Spider-Man swings between skyscrapers with heart",
+            "Author",
+            "Spider-Man: No Way Home",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "An exuberant multiverse reunion full of laughs",
+            "Author",
+            "Spider-Man: No Way Home",
+        )
+        is True
+    )
+    # Generic title words are not falsely blocked
+    assert (
+        curator._is_valid_review(
+            "A sweeping drama about love and grief by the ocean",
+            "Author",
+            "Love of Your Life",
+        )
+        is True
+    )
+    assert (
+        curator._is_valid_review(
+            "A rare moment of peace amidst all the spectacle",
+            "Author",
+            "War and Peace",
+        )
+        is True
+    )
+
+
+def test_review_validation_self_promo_vs_meta_commentary():
+    curator = ReviewCurator(api_key="fake_key")
+    # Self-promotion / broken links / URLs are rejected
+    assert (
+        curator._is_valid_review(
+            "what a privilege to feel. click here to see an edit i made",
+            "dima",
+            "Love of Your Life",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "Great western atmosphere. Full discussion on ep 233 of my podcast SLEAZOIDS.",
+            "User",
+            "Once Upon a Time in the West",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "Solid comedy. Check out my 2026 ranked list below!",
+            "User",
+            "Little Brother",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "Watch my full thoughts at https://youtube.com/watch?v=abc",
+            "User",
+            "Some Movie",
+        )
+        is False
+    )
+    # Fun Letterboxd meta-commentary MUST be kept
+    assert (
+        curator._is_valid_review(
+            "if they had a podcast I would totally listen to it",
+            "User",
+            "Before Sunrise",
+        )
+        is True
+    )
+    assert (
+        curator._is_valid_review(
+            "this is what happens when we let men have podcasts",
+            "User",
+            "Bugonia",
+        )
+        is True
+    )
+    assert (
+        curator._is_valid_review(
+            "bro just ask for her instagram it’s not that hard????",
+            "User",
+            "Before Sunrise",
+        )
+        is True
+    )
+    # "awwww." must not trigger the www. domain filter, while real www. URLs are rejected
+    assert (
+        curator._is_valid_review(
+            "awwww. the big bear and the little mouse are friends.",
+            "User",
+            "Ernest & Celestine",
+        )
+        is True
+    )
+    assert (
+        curator._is_valid_review(
+            "Check out www.myblog.com for full thoughts",
+            "User",
+            "Some Movie",
+        )
+        is False
+    )
+
+
+def test_review_validation_scripts_emoji_and_truncation():
+    curator = ReviewCurator(api_key="fake_key")
+    # Non-Latin script rejected
+    assert (
+        curator._is_valid_review(
+            "Этот фильм просто невероятный шедевр кино",
+            "User",
+            "Some Movie",
+        )
+        is False
+    )
+    # Stylized Unicode English fonts accepted via NFKC normalization
+    assert (
+        curator._is_valid_review(
+            "𝙏𝙝𝙚 𝙜𝙧𝙚𝙖𝙩𝙚𝙨𝙩 𝙩𝙧𝙞𝙘𝙠 𝙋𝙞𝙭𝙖𝙧 𝙚𝙫𝙚𝙧 𝙥𝙪𝙡𝙡𝙚𝙙 𝙬𝙖𝙨 𝙘𝙤𝙣𝙫𝙞𝙣𝙘𝙞𝙣𝙜 𝙩𝙝𝙚 𝙬𝙤𝙧𝙡𝙙 𝙩𝙝𝙖𝙩 𝙘𝙤𝙘𝙠𝙧𝙤𝙖𝙘𝙝𝙚𝙨 𝙘𝙖𝙣 𝙗𝙚 𝙘𝙪𝙩𝙚.",
+            "User",
+            "WALL·E",
+        )
+        is True
+    )
+    assert (
+        curator._is_valid_review(
+            "all the leaves are brown ᵃˡˡ ᵗʰᵉ ˡᵉᵃᵛᵉˢ ᵃʳᵉ ᵇʳᵒʷⁿ",
+            "User",
+            "Chungking Express",
+        )
+        is True
+    )
+    # Stylized Unicode title leak still rejected after NFKC normalization
+    assert (
+        curator._is_valid_review(
+            "I loved 𝙄𝙣𝙘𝙚𝙥𝙩𝙞𝙤𝙣 so much",
+            "User",
+            "Inception (2010)",
+        )
+        is False
+    )
+    # Emoji wall with very few Latin letters rejected
+    assert (
+        curator._is_valid_review(
+            "Miguel: 😭😢😩😫😢😭💙😭💙😩😰😭💙",
+            "User",
+            "Coco",
+        )
+        is False
+    )
+    # Normal review with compound emoji accepted
+    assert (
+        curator._is_valid_review(
+            "Pure chaos in the kitchen and I loved every second 👨🏽‍🍳",
+            "User",
+            "Boiling Point",
+        )
+        is True
+    )
+    # Long server-truncated review rejected; short stylistic "…" and ASCII "..." accepted
+    assert curator._is_valid_review("x" * 260 + "…", "User", "Some Movie") is False
+    assert (
+        curator._is_valid_review(
+            "A page-turner. Her and that damn camera…", "User", "Some Movie"
+        )
+        is True
+    )
+    assert (
+        curator._is_valid_review(
+            "she's bound to snap one of these days...", "User", "Some Movie"
+        )
+        is True
+    )
+    # Spoiler boilerplate rejected
+    assert (
+        curator._is_valid_review(
+            "This review may contain spoilers. Let us talk about it.",
+            "User",
+            "Some Movie",
+        )
+        is False
     )
 
 
@@ -161,28 +394,193 @@ def test_curate_reviews_retry_with_backoff(mocker):
     client = mock_genai.return_value
 
     mock_resp = mocker.MagicMock()
-    mock_resp.text = json.dumps({"indices": list(range(10))})
+    # Intentionally shuffled order to verify sorting by difficulty
+    mock_resp.text = _clues_payload(
+        [
+            (9, 10),
+            (0, 1),
+            (4, 5),
+            (1, 2),
+            (2, 3),
+            (3, 4),
+            (5, 6),
+            (6, 7),
+            (7, 8),
+            (8, 9),
+        ]
+    )
 
-    # First call fails with 503, second call succeeds
+    # First call fails with 503, second call succeeds on primary model
     client.models.generate_content.side_effect = [
         RuntimeError("503 UNAVAILABLE"),
         mock_resp,
     ]
 
     curator = ReviewCurator(api_key="fake-key")
-    reviews_data = [(f"Review clue {i}", f"User {i}") for i in range(15)]
-    result = curator.curate_reviews("Test Movie", 2024, reviews_data)
+    reviews_data = [
+        {
+            "text": f"Distinctive review clue number {i}",
+            "author": f"User {i}",
+            "rank": i + 1,
+            "likes": 5972 if i == 0 else 100,
+            "rating": 4.5,
+        }
+        for i in range(15)
+    ]
+    result = curator.curate_reviews(
+        "Test Movie",
+        2024,
+        reviews_data,
+        genres=["Drama"],
+        directors=["Jane Director"],
+        cast=["Actor One"],
+    )
 
     assert result is not None
     assert len(result) == 10
-    assert result[0] == {"text": "Review clue 0", "author": "User 0"}
-    assert result[9] == {"text": "Review clue 9", "author": "User 9"}
+    assert result[0] == {
+        "text": "Distinctive review clue number 0",
+        "author": "User 0",
+    }
+    assert result[9] == {
+        "text": "Distinctive review clue number 9",
+        "author": "User 9",
+    }
     assert client.models.generate_content.call_count == 2
-    assert (
-        client.models.generate_content.call_args_list[0].kwargs["model"]
-        == "gemini-flash-lite-latest"
-    )
+    call_kwargs = client.models.generate_content.call_args_list[0].kwargs
+    assert call_kwargs["model"] == DEFAULT_MODEL == "gemini-helium"
+    assert "Genres: Drama" in call_kwargs["contents"]
+    assert "Director(s): Jane Director" in call_kwargs["contents"]
+    assert "Top Cast: Actor One" in call_kwargs["contents"]
+    assert "(Rank #1, 5,972 likes, ★4.5)" in call_kwargs["contents"]
     assert mock_sleep.called
+
+
+def test_review_curator_client_timeout_and_fallback_parsing(mocker):
+    mock_genai = mocker.patch("scraper.genai.Client")
+    curator = ReviewCurator(api_key="fake-key")
+    assert mock_genai.call_args.kwargs == {
+        "api_key": "fake-key",
+        "http_options": {"timeout": DEFAULT_LLM_TIMEOUT_MS},
+    }
+    assert curator.model == DEFAULT_MODEL
+    assert curator.fallback_models == list(FALLBACK_MODELS)
+
+    assert _parse_fallback_models("", DEFAULT_MODEL) == []
+    assert _parse_fallback_models(None, DEFAULT_MODEL) == []
+    assert _parse_fallback_models(
+        " gemini-helium, gemini-4-hydrogen , gemini-4-hydrogen, gemini-3.5-flash-lite ",
+        "gemini-helium",
+    ) == ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]
+
+
+def test_curate_reviews_three_tier_fallback(mocker):
+    mock_genai = mocker.patch("scraper.genai.Client")
+    mocker.patch("scraper.time.sleep")
+    client = mock_genai.return_value
+
+    good_resp = mocker.MagicMock()
+    good_resp.text = _clues_payload()
+    reviews_data = [
+        (f"Distinctive review clue number {i}", f"User {i}") for i in range(12)
+    ]
+
+    # Case 1: primary fails twice -> succeeds on gemini-4-hydrogen
+    client.models.generate_content.side_effect = [
+        RuntimeError("503 primary 1"),
+        RuntimeError("503 primary 2"),
+        good_resp,
+    ]
+    curator = ReviewCurator(api_key="fake-key")
+    result = curator.curate_reviews("Test Movie", 2024, reviews_data)
+    assert result is not None and len(result) == 10
+    assert [
+        c.kwargs["model"] for c in client.models.generate_content.call_args_list
+    ] == [
+        DEFAULT_MODEL,
+        DEFAULT_MODEL,
+        FALLBACK_MODELS[0],
+    ]
+
+    # Case 2: primary and gemini-4-hydrogen fail twice each -> succeeds on gemini-3.5-flash-lite
+    client.models.generate_content.reset_mock()
+    client.models.generate_content.side_effect = [
+        RuntimeError("503 primary 1"),
+        RuntimeError("503 primary 2"),
+        RuntimeError("503 hydrogen 1"),
+        RuntimeError("503 hydrogen 2"),
+        good_resp,
+    ]
+    result = curator.curate_reviews("Test Movie", 2024, reviews_data)
+    assert result is not None and len(result) == 10
+    assert [
+        c.kwargs["model"] for c in client.models.generate_content.call_args_list
+    ] == [
+        DEFAULT_MODEL,
+        DEFAULT_MODEL,
+        FALLBACK_MODELS[0],
+        FALLBACK_MODELS[0],
+        FALLBACK_MODELS[1],
+    ]
+
+
+def test_curate_reviews_fails_fast_on_auth_error(mocker):
+    mock_genai = mocker.patch("scraper.genai.Client")
+    mock_sleep = mocker.patch("scraper.time.sleep")
+    client = mock_genai.return_value
+    curator = ReviewCurator(api_key="bad-key")
+    reviews_data = [
+        (f"Distinctive review clue number {i}", f"User {i}") for i in range(12)
+    ]
+
+    # 400 API_KEY_INVALID message fails fast without sleeping or falling back
+    client.models.generate_content.side_effect = RuntimeError(
+        "400 INVALID_ARGUMENT. API key not valid. API_KEY_INVALID"
+    )
+    with pytest.raises(GeminiAuthError):
+        curator.curate_reviews("Test Movie", 2024, reviews_data)
+    assert client.models.generate_content.call_count == 1
+    mock_sleep.assert_not_called()
+
+    # Numeric 401 code also fails fast and propagates out of provide_movie_data
+    class FakeAuthExc(Exception):
+        code = 401
+
+    client.models.generate_content.reset_mock()
+    client.models.generate_content.side_effect = FakeAuthExc("Unauthorized")
+    mocker.patch("scraper.jitter_sleep")
+    mock_movie = mocker.patch("scraper.Movie")
+    m = mock_movie.return_value
+    m.title = "Test Movie"
+    m.year = 2024
+    m.genres = []
+    m.crew = {}
+    m.cast = []
+    m.poster = ""
+    provider = MovieProvider()
+    mocker.patch.object(provider, "fetch_paginated_reviews", return_value=reviews_data)
+
+    with pytest.raises(GeminiAuthError):
+        provider.provide_movie_data("test-movie", curator=curator)
+    assert client.models.generate_content.call_count == 1
+    mock_sleep.assert_not_called()
+
+
+def test_curate_reviews_respects_insufficient_flag_without_retry(mocker):
+    mock_genai = mocker.patch("scraper.genai.Client")
+    mocker.patch("scraper.time.sleep")
+    client = mock_genai.return_value
+
+    reject_resp = mocker.MagicMock()
+    reject_resp.text = _clues_payload([], sufficient=False)
+    client.models.generate_content.return_value = reject_resp
+
+    curator = ReviewCurator(api_key="fake-key")
+    reviews_data = [
+        (f"Generic filler review number {i}", f"User {i}") for i in range(12)
+    ]
+    assert curator.curate_reviews("Weak Movie", 2024, reviews_data) is None
+    assert client.models.generate_content.call_count == 1
 
 
 def test_curate_reviews_deduplicates_and_prefilters_full_pool(mocker):
@@ -191,37 +589,52 @@ def test_curate_reviews_deduplicates_and_prefilters_full_pool(mocker):
     client = mock_genai.return_value
 
     bad_resp = mocker.MagicMock()
-    bad_resp.text = json.dumps({"indices": [0, 0, 99, True, 1, 2, 3, 4, 5, 6, 7, 8]})
+    bad_resp.text = _clues_payload(
+        [
+            (0, 1),
+            (0, 2),
+            (99, 3),
+            (True, 4),
+            (1, 5),
+            (2, 6),
+            (3, 7),
+            (4, 8),
+            (5, 9),
+            (6, 10),
+            (7, 11),
+            (8, 12),
+        ]
+    )
     good_resp = mocker.MagicMock()
-    good_resp.text = json.dumps({"indices": [0, 2, 4, 6, 8, 10, 12, 14, 16, 18]})
+    good_resp.text = _clues_payload([(i * 2, i + 1) for i in range(10)])
     client.models.generate_content.side_effect = [bad_resp, good_resp]
 
     curator = ReviewCurator(api_key="fake-key")
     # 35 invalid reviews before 20 valid reviews proves pre-filtering runs before slicing
     reviews_data = [("I love Inception so much", f"Bad {i}") for i in range(35)] + [
-        (f"Valid dream clue {i}", f"Good {i}") for i in range(20)
+        (f"Valid dream clue number {i}", f"Good {i}") for i in range(20)
     ]
     result = curator.curate_reviews("Inception", 2010, reviews_data)
 
     assert result is not None
     assert len(result) == 10
-    assert result[0] == {"text": "Valid dream clue 0", "author": "Good 0"}
-    assert result[1] == {"text": "Valid dream clue 2", "author": "Good 2"}
+    assert result[0] == {"text": "Valid dream clue number 0", "author": "Good 0"}
+    assert result[1] == {"text": "Valid dream clue number 2", "author": "Good 2"}
     assert client.models.generate_content.call_count == 2
 
 
 def test_extract_review_text_keeps_spaces_around_inline_tags():
     html = (
         '<div class="body-text">'
-        "<p>From the <em>first</em> line.<br>Second line.</p>"
-        "<p>Final note.</p>"
+        "<p>From the <em>first</em>\u200b line.\xa0<br>Second line.</p>"
+        "<p>Final note 👨🏽\u200d🍳.</p>"
         "</div>"
     )
     soup = BeautifulSoup(html, "lxml")
     body = soup.select_one(".body-text")
     assert (
         MovieProvider._extract_review_text(body)
-        == "From the first line. Second line. Final note."
+        == "From the first line. Second line. Final note 👨🏽\u200d🍳."
     )
 
 
@@ -306,11 +719,11 @@ def test_full_scrape_integration(mocker, tmp_path):
     ]
     mock_get_page.return_value = mock_dom
 
-    # 3. Mock Gemini response (google-genai) returning indices
+    # 3. Mock Gemini response (google-genai) returning structured clues
     mock_genai = mocker.patch("scraper.genai.Client")
     client = mock_genai.return_value
     mock_response = mocker.MagicMock()
-    mock_response.text = json.dumps({"indices": list(range(10))})
+    mock_response.text = _clues_payload()
     client.models.generate_content.return_value = mock_response
 
     # 4. Setup App with duplicate list URL across two days to verify caching
@@ -333,7 +746,15 @@ def test_full_scrape_integration(mocker, tmp_path):
     mocker.patch.object(
         MovieProvider,
         "fetch_paginated_reviews",
-        return_value=[(f"Clue {i}", f"Author {i}") for i in range(20)],
+        return_value=[
+            {
+                "text": f"Distinctive clue number {i}",
+                "author": f"Author {i}",
+                "rank": i + 1,
+                "rating": 4.0,
+            }
+            for i in range(20)
+        ],
     )
 
     app.run()
@@ -349,40 +770,111 @@ def test_full_scrape_integration(mocker, tmp_path):
     assert {g["id"] for g in data["games"]} == {3, 4}
     assert {g["slug"] for g in data["games"]} == {"test-slug-1", "test-slug-2"}
     assert all(len(g["reviews"]) == 10 for g in data["games"])
+    assert all(
+        set(r.keys()) == {"text", "author"} for g in data["games"] for r in g["reviews"]
+    )
 
 
 def test_fetch_paginated_reviews_parsing_bounds_and_pagination(mocker):
     mocker.patch("scraper.jitter_sleep")
 
-    def make_article(text=None, data_person=None, displayname=None):
+    def make_article(
+        text=None,
+        data_person=None,
+        displayname=None,
+        body_classes="body-text js-review-body js-collapsible-text",
+        art_classes="production-viewing",
+        rating_html="",
+        extra_body_html="",
+        body_attrs="",
+        inner_body_html=None,
+        pre_body_html="",
+        likes=None,
+    ):
         attrs = f' data-person="{data_person}"' if data_person else ""
         name_html = (
             f'<span class="displayname">{displayname}</span>' if displayname else ""
         )
-        body_html = (
-            f'<div class="body-text"><p>{text}</p></div>' if text is not None else ""
+        if inner_body_html is not None:
+            body_html = (
+                f'<div class="{body_classes}"{body_attrs}>{inner_body_html}</div>'
+            )
+        elif text is not None:
+            body_html = f'<div class="{body_classes}"{body_attrs}><p>{text}</p>{extra_body_html}</div>'
+        else:
+            body_html = ""
+        likes_html = (
+            f'<p class="like-link-target" data-count="{likes}"></p>'
+            if likes is not None
+            else ""
         )
-        return f'<article class="production-viewing"{attrs}>{name_html}{body_html}</article>'
+        return (
+            f'<article class="{art_classes}"{attrs}>'
+            f"{name_html}{rating_html}{pre_body_html}{body_html}{likes_html}</article>"
+        )
 
     # Page 1 has exactly 12 articles so page 2 is fetched
     page1_articles = [
         make_article("a" * 19, data_person="TooShort"),  # 19 chars: rejected
-        make_article("b" * 20, data_person="MinBound"),  # 20 chars: accepted
-        make_article("c" * 500, displayname="DisplayAuthor"),  # 500 chars: accepted
+        make_article(
+            "b" * 20,
+            data_person="MinBound",
+            body_attrs=' lang="en"',
+            likes=5972,
+            rating_html='<span class="inline-rating"><title>★★★★½</title></span>',
+        ),  # 20 chars + js-collapsible-text: accepted, rating 4.5, likes 5972
+        make_article(
+            "c" * 500,
+            displayname="DisplayAuthor",
+            rating_html='<span class="rating rated-9">★★★★½</span>',
+        ),  # 500 chars + missing lang: accepted, rating 4.5
         make_article("d" * 501, data_person="TooLong"),  # 501 chars: rejected
         make_article(None, data_person="NoBody"),  # missing .body-text: skipped
         make_article("Duplicate review text across pages", data_person="First"),
         make_article("Unknown author review clue text"),  # fallback to "Unknown"
-    ] + [
-        make_article(f"Filler valid review number {i:02d}", data_person=f"F{i}")
-        for i in range(5)
+        make_article(
+            "Check out this <a href='https://example.com'>cool edit</a> I made",
+            data_person="HasLink",
+        ),  # paragraph <a> rejected
+        make_article(
+            "Huge plot twist happens in the final act of the film",
+            data_person="LiveSpoiler",
+            pre_body_html='<p class="body-text js-spoiler-container"><em>This review may contain spoilers.</em></p>',
+            body_attrs=' hidden data-js-reveal-on-trigger="spoiler.reveal"',
+        ),  # live spoiler markup rejected
+        make_article(
+            "Wait until you see the ending here really",
+            data_person="HiddenSpoiler",
+            art_classes="production-viewing hidden-spoilers",
+        ),  # hidden-spoilers article rejected
+        make_article(
+            data_person="CollapsedBody",
+            inner_body_html='<div class="collapsed-text"><p>A long essay that got cut off mid sentence here</p></div>',
+        ),  # nested collapsed-text rejected
+        make_article(
+            "w" * 260 + "…",
+            data_person="LongEllipsis",
+        ),  # long trailing … rejected
     ]
     assert len(page1_articles) == 12
 
-    # Page 2 has < 12 articles so pagination stops; includes duplicate of page 1
+    # Page 2 has < 12 articles so pagination stops; includes duplicate, lang="es", and short ellipses
     page2_articles = [
-        make_article("Duplicate review text across pages", data_person="Second"),
+        make_article("duplicate review text across pages", data_person="Second"),
+        make_article(
+            "Esta pelicula es realmente muy buena y triste",
+            data_person="SpanishLang",
+            body_attrs=' lang="es"',
+        ),
         make_article("Unique page two review clue text", data_person="PageTwo"),
+        make_article(
+            "A page-turner. Her and that damn camera…",
+            data_person="ShortEllipsis",
+        ),
+        make_article(
+            "she's bound to snap one of these days...",
+            data_person="AsciiEllipsis",
+        ),
     ]
 
     page1_dom = BeautifulSoup("".join(page1_articles), "lxml")
@@ -391,19 +883,62 @@ def test_fetch_paginated_reviews_parsing_bounds_and_pagination(mocker):
         "scraper.Scraper.get_page", side_effect=[page1_dom, page2_dom]
     )
 
-    reviews = MovieProvider.fetch_paginated_reviews("test-slug", max_pages=3)
+    reviews = MovieProvider.fetch_paginated_reviews("test-slug", max_pages=6)
     assert mock_get.call_count == 2
-    by_author = {author: text for text, author in reviews}
+    by_author = {r["author"]: r for r in reviews}
 
     assert "TooShort" not in by_author
     assert "TooLong" not in by_author
     assert "NoBody" not in by_author
     assert "Second" not in by_author
-    assert by_author["MinBound"] == "b" * 20
-    assert by_author["DisplayAuthor"] == "c" * 500
-    assert by_author["First"] == "Duplicate review text across pages"
-    assert by_author["Unknown"] == "Unknown author review clue text"
-    assert by_author["PageTwo"] == "Unique page two review clue text"
+    assert "HasLink" not in by_author
+    assert "LiveSpoiler" not in by_author
+    assert "HiddenSpoiler" not in by_author
+    assert "CollapsedBody" not in by_author
+    assert "LongEllipsis" not in by_author
+    assert "SpanishLang" not in by_author
+
+    assert by_author["MinBound"]["text"] == "b" * 20
+    assert by_author["MinBound"]["rank"] == 2
+    assert by_author["MinBound"]["likes"] == 5972
+    assert by_author["MinBound"]["rating"] == 4.5
+    assert by_author["DisplayAuthor"]["text"] == "c" * 500
+    assert by_author["DisplayAuthor"]["rating"] == 4.5
+    assert by_author["DisplayAuthor"]["likes"] is None
+    assert by_author["First"]["text"] == "Duplicate review text across pages"
+    assert by_author["Unknown"]["text"] == "Unknown author review clue text"
+    assert by_author["PageTwo"]["text"] == "Unique page two review clue text"
+    assert by_author["PageTwo"]["rank"] == 15
+    assert (
+        by_author["ShortEllipsis"]["text"] == "A page-turner. Her and that damn camera…"
+    )
+    assert (
+        by_author["AsciiEllipsis"]["text"] == "she's bound to snap one of these days..."
+    )
+
+
+def test_fetch_paginated_reviews_stops_at_target_count(mocker):
+    mocker.patch("scraper.jitter_sleep")
+
+    def make_page(page_num):
+        articles = [
+            f'<article class="production-viewing" data-person="P{page_num}U{i}">'
+            f'<div class="body-text"><p>Distinct valid review from page {page_num} item {i:02d}</p></div>'
+            "</article>"
+            for i in range(12)
+        ]
+        return BeautifulSoup("".join(articles), "lxml")
+
+    mock_get = mocker.patch(
+        "scraper.Scraper.get_page",
+        side_effect=[make_page(p) for p in range(1, 7)],
+    )
+
+    reviews = MovieProvider.fetch_paginated_reviews(
+        "popular-film", max_pages=6, target_count=20
+    )
+    assert mock_get.call_count == 2  # 24 collected >= target_count=20
+    assert len(reviews) == 24
 
 
 def test_get_list_slugs_pagination_and_filtering(mocker):
@@ -484,13 +1019,26 @@ def test_review_curator_edge_cases(mocker):
     curator = ReviewCurator(api_key="fake-key")
 
     # < 10 valid reviews skips Gemini call entirely
-    short_pool = [(f"Clue {i}", f"U{i}") for i in range(9)]
+    short_pool = [(f"Distinctive clue number {i}", f"U{i}") for i in range(9)]
     assert curator.curate_reviews("Inception", 2010, short_pool) is None
     assert client.models.generate_content.call_count == 0
 
-    # Negative index -1 rejected; all 5 failed attempts return None
+    # Negative index -1 rejected; 2 attempts each on primary + 2 fallbacks return None
     neg_resp = mocker.MagicMock()
-    neg_resp.text = json.dumps({"indices": [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8]})
+    neg_resp.text = _clues_payload(
+        [
+            (-1, 1),
+            (0, 2),
+            (1, 3),
+            (2, 4),
+            (3, 5),
+            (4, 6),
+            (5, 7),
+            (6, 8),
+            (7, 9),
+            (8, 10),
+        ]
+    )
     empty_resp = mocker.MagicMock()
     empty_resp.text = ""
     client.models.generate_content.side_effect = [
@@ -498,11 +1046,18 @@ def test_review_curator_edge_cases(mocker):
         empty_resp,
         RuntimeError("fail 3"),
         RuntimeError("fail 4"),
+        empty_resp,
         neg_resp,
     ]
-    full_pool = [(f"Valid clue {i}", f"U{i}") for i in range(12)]
+    full_pool = [(f"Valid clue text number {i}", f"U{i}") for i in range(12)]
     assert curator.curate_reviews("Test Movie", 2024, full_pool) is None
-    assert client.models.generate_content.call_count == 5
+    assert client.models.generate_content.call_count == 6
+    called_models = [
+        c.kwargs["model"] for c in client.models.generate_content.call_args_list
+    ]
+    assert called_models == (
+        [DEFAULT_MODEL] * 2 + [FALLBACK_MODELS[0]] * 2 + [FALLBACK_MODELS[1]] * 2
+    )
 
 
 def test_write_json_atomic_preserves_original_on_error(tmp_path):
@@ -575,3 +1130,168 @@ def test_python_js_game_id_parity():
     js_ids = json.loads(proc.stdout)
     py_ids = [ScraperApp._game_id_for_date(d) for d in dates]
     assert js_ids == py_ids
+
+
+def test_parse_recurate_ids():
+    assert _parse_recurate_ids("200") == [200]
+    assert _parse_recurate_ids(" 200 , 256, 42 ") == [200, 256, 42]
+    assert _parse_recurate_ids("200,,256,") == [200, 256]
+
+    for bad in ["", " , ", "0", "-5", "abc", "200,bad"]:
+        with pytest.raises(ValueError):
+            _parse_recurate_ids(bad)
+
+
+def test_recurate_games_updates_history_and_output(mocker, tmp_path):
+    history_path = tmp_path / "history.json"
+    output_path = tmp_path / "movie_data.json"
+
+    original_game_200 = {
+        "id": 200,
+        "date": "2026-10-27",
+        "day": "tuesday",
+        "slug": "love-of-your-life",
+        "title": "Love of Your Life",
+        "year": 2026,
+        "reviews": [{"text": "old broken review", "author": "old"}],
+    }
+    untouched_game_201 = {
+        "id": 201,
+        "date": "2026-10-28",
+        "day": "wednesday",
+        "slug": "other-film",
+        "title": "Other Film",
+        "year": 2025,
+        "reviews": [{"text": "untouched review", "author": "keep"}],
+    }
+    history_path.write_text(
+        json.dumps({"games": [original_game_200, untouched_game_201]}),
+        encoding="utf-8",
+    )
+    output_path.write_text(
+        json.dumps(
+            {
+                "movies": {
+                    "tuesday": [original_game_200],
+                    "wednesday": [untouched_game_201],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    app = ScraperApp(count=1, no_llm=True)
+    app.history_file = str(history_path)
+    app.output_file = str(output_path)
+    app.history = app._load_history()
+
+    new_reviews = [
+        {"text": f"Fresh curated clue {i}", "author": f"U{i}"} for i in range(10)
+    ]
+    mocker.patch.object(
+        app.provider,
+        "provide_movie_data",
+        return_value={
+            "title": "Love of Your Life",
+            "year": 2026,
+            "genres": ["Romance", "Drama"],
+            "directors": ["Rachel Morrison"],
+            "cast": ["Margaret Qualley"],
+            "link": "https://letterboxd.com/film/love-of-your-life/",
+            "poster": "https://example.com/poster.jpg",
+            "reviews": new_reviews,
+        },
+    )
+
+    app.recurate_games([200])
+
+    saved_history = json.loads(history_path.read_text(encoding="utf-8"))
+    by_id = {g["id"]: g for g in saved_history["games"]}
+    assert by_id[200]["date"] == "2026-10-27"
+    assert by_id[200]["day"] == "tuesday"
+    assert by_id[200]["slug"] == "love-of-your-life"
+    assert by_id[200]["reviews"] == new_reviews
+    assert by_id[201] == untouched_game_201
+
+    saved_output = json.loads(output_path.read_text(encoding="utf-8"))
+    assert saved_output["movies"]["tuesday"][0]["reviews"] == new_reviews
+    assert saved_output["movies"]["wednesday"][0] == untouched_game_201
+
+    # Missing ID raises RuntimeError
+    with pytest.raises(RuntimeError, match="not found"):
+        app.recurate_games([999])
+
+    # Curation failure raises RuntimeError
+    mocker.patch.object(app.provider, "provide_movie_data", return_value=None)
+    with pytest.raises(RuntimeError, match="Failed to re-curate"):
+        app.recurate_games([200])
+
+
+def test_recurate_games_multi_movie_partial_failure(mocker, tmp_path):
+    history_path = tmp_path / "history.json"
+    output_path = tmp_path / "movie_data.json"
+
+    first_movie = {
+        "id": 300,
+        "date": "2027-02-04",
+        "day": "thursday",
+        "slug": "slug-a",
+        "title": "Movie A",
+        "year": 2024,
+        "reviews": [{"text": "old A", "author": "a"}],
+    }
+    second_movie = {
+        "id": 300,
+        "date": "2027-02-04",
+        "day": "thursday",
+        "slug": "slug-b",
+        "title": "Movie B",
+        "year": 2025,
+        "reviews": [{"text": "old B", "author": "b"}],
+    }
+    history_path.write_text(
+        json.dumps({"games": [first_movie, second_movie]}),
+        encoding="utf-8",
+    )
+    output_path.write_text(
+        json.dumps({"movies": {"thursday": [first_movie, second_movie]}}),
+        encoding="utf-8",
+    )
+
+    app = ScraperApp(count=2, no_llm=True)
+    app.history_file = str(history_path)
+    app.output_file = str(output_path)
+    app.history = app._load_history()
+
+    fresh_b = [{"text": f"Fresh B clue {i}", "author": f"B{i}"} for i in range(10)]
+    mocker.patch.object(
+        app.provider,
+        "provide_movie_data",
+        side_effect=lambda slug, _curator: (
+            None
+            if slug == "slug-a"
+            else {
+                "title": "Movie B",
+                "year": 2025,
+                "genres": [],
+                "directors": [],
+                "cast": [],
+                "link": "https://letterboxd.com/film/slug-b/",
+                "poster": "",
+                "reviews": fresh_b,
+            }
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="Failed to re-curate"):
+        app.recurate_games([300])
+
+    saved_history = json.loads(history_path.read_text(encoding="utf-8"))
+    hist_by_slug = {g["slug"]: g for g in saved_history["games"]}
+    assert hist_by_slug["slug-a"] == first_movie
+    assert hist_by_slug["slug-b"]["reviews"] == fresh_b
+
+    saved_output = json.loads(output_path.read_text(encoding="utf-8"))
+    out_by_slug = {g["slug"]: g for g in saved_output["movies"]["thursday"]}
+    assert out_by_slug["slug-a"] == first_movie
+    assert out_by_slug["slug-b"]["reviews"] == fresh_b

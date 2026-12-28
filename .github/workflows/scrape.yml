@@ -10,6 +10,11 @@ on:
         required: false
         type: boolean
         default: false
+      recurate_ids:
+        description: 'Comma-separated game IDs in history.json to re-curate (e.g. 200 or 200,256)'
+        required: false
+        type: string
+        default: ''
 
 concurrency:
   group: scrape-and-deploy
@@ -38,6 +43,9 @@ jobs:
           if git ls-remote --exit-code --heads origin data >/dev/null 2>&1; then
             git fetch origin data:refs/remotes/origin/data
             git show origin/data:history.json > history.json
+            if git cat-file -e origin/data:movie_data.json 2>/dev/null; then
+              git show origin/data:movie_data.json > movie_data.json
+            fi
             if git cat-file -e origin/data:movie_titles.json 2>/dev/null; then
               git show origin/data:movie_titles.json > movie_titles.json
             fi
@@ -52,10 +60,20 @@ jobs:
         with:
           timeout_minutes: 180
           max_attempts: 10
-          command: uv run scraper.py ${{ inputs.next_week && '--next-week' || '' }}
+          command: |
+            TRIMMED_RECURATE_IDS="$(printf '%s' "$RECURATE_IDS" | tr -d '[:space:]')"
+            if [ -n "$TRIMMED_RECURATE_IDS" ]; then
+              uv run scraper.py --recurate-ids "$TRIMMED_RECURATE_IDS"
+            elif [ "$NEXT_WEEK" = "true" ]; then
+              uv run scraper.py --next-week
+            else
+              uv run scraper.py
+            fi
           retry_on: error
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          RECURATE_IDS: ${{ inputs.recurate_ids }}
+          NEXT_WEEK: ${{ inputs.next_week }}
 
       - name: Verify history did not shrink
         run: |
