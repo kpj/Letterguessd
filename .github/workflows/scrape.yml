@@ -36,7 +36,7 @@ jobs:
       - name: Fetch recent history from data branch
         run: |
           if git ls-remote --exit-code --heads origin data >/dev/null 2>&1; then
-            git fetch origin data
+            git fetch origin data:refs/remotes/origin/data
             git show origin/data:history.json > history.json
             if git cat-file -e origin/data:movie_titles.json 2>/dev/null; then
               git show origin/data:movie_titles.json > movie_titles.json
@@ -74,7 +74,7 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           if git ls-remote --exit-code --heads origin data >/dev/null 2>&1; then
-            git fetch origin data
+            git fetch origin data:refs/remotes/origin/data
             git worktree add /tmp/data-branch origin/data
           else
             git worktree add --detach /tmp/data-branch

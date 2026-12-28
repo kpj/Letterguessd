@@ -27,7 +27,7 @@ jobs:
 
       - name: Fetch current data branch files
         run: |
-          git fetch origin data
+          git fetch origin data:refs/remotes/origin/data
           git show origin/data:movie_data.json > movie_data.json
           git show origin/data:history.json > history.json
           if git cat-file -e origin/data:movie_titles.json 2>/dev/null; then
