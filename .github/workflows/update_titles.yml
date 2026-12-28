@@ -1,0 +1,44 @@
+name: Update Movie Titles Catalog
+
+on:
+  workflow_dispatch: # Allows manual refresh of movie_titles.json without running a full scrape
+
+concurrency:
+  group: scrape-and-deploy
+  cancel-in-progress: false
+
+jobs:
+  update-titles:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv and Python
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Fetch current data branch files
+        run: |
+          wget -q https://raw.githubusercontent.com/kpj/Letterguessd/data/movie_data.json
+          wget -q https://raw.githubusercontent.com/kpj/Letterguessd/data/history.json || echo '{"games":[]}' > history.json
+          wget -q https://raw.githubusercontent.com/kpj/Letterguessd/data/movie_titles.json || true
+
+      - name: Build movie titles catalog
+        run: uv run build_titles.py
+
+      - name: Commit and push to data branch
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -B data
+          git add movie_data.json history.json movie_titles.json
+          git commit -m "Update movie titles catalog"
+          git push origin data --force

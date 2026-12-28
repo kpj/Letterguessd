@@ -30,6 +30,7 @@ jobs:
       - name: Fetch recent history
         run: |
           wget -q https://raw.githubusercontent.com/kpj/Letterguessd/data/history.json || echo '{"games":[]}' > history.json
+          wget -q https://raw.githubusercontent.com/kpj/Letterguessd/data/movie_titles.json || true
 
       - name: Run scraper
         uses: nick-fields/retry@v4
@@ -41,11 +42,14 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
+      - name: Build movie titles catalog
+        run: uv run build_titles.py
+
       - name: Commit and push to data branch
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git checkout -B data
-          git add movie_data.json history.json
+          git add movie_data.json history.json movie_titles.json
           git commit -m "Automated movie data update"
           git push origin data --force
