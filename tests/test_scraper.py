@@ -228,6 +228,250 @@ def test_review_validation_title_segments_and_generic_words():
     )
 
 
+def test_title_leak_phrases_wordfreq_and_delimiters():
+    curator = ReviewCurator(api_key="fake_key")
+
+    # Newly exempted common English segments that were previously falsely blocked
+    common_allowed = [
+        ("Mission: Impossible", "An impossible stunt sequence carried by charm"),
+        ("Mission: Impossible", "A tight espionage mission with great pacing"),
+        ("Secrets & Lies", "Family secrets simmer beneath every quiet dinner"),
+        ("Dazed and Confused", "Everyone feels slightly confused about the future"),
+        ("Beauty and the Beast", "Pure visual beauty in every hand-drawn frame"),
+        ("Beauty and the Beast", "This director is a beast behind the camera"),
+        ("Sense and Sensibility", "Sharp comic sense elevates the period drama"),
+        ("The Sound and the Fury", "The sound design rattles the entire theater"),
+        ("The Sound and the Fury", "Pure cinematic fury from start to finish"),
+        ("Crime and Punishment", "A bleak crime tale with moral weight"),
+        ("Crime and Punishment", "No easy punishment saves these flawed characters"),
+        ("A Silent Voice: The Movie", "The movie left the whole room speechless"),
+    ]
+    for title, review in common_allowed:
+        assert curator._is_valid_review(review, "Author", title) is True, (
+            f"Expected valid for {title!r}: {review!r}"
+        )
+
+    # Colon + dash franchise prefix is preserved while common sub-words stay allowed
+    assert (
+        curator._is_valid_review(
+            "Best entry since the first Mission: Impossible outing",
+            "Author",
+            "Mission: Impossible - Fallout",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "Dealing with the fallout of one bad choice",
+            "Author",
+            "Mission: Impossible - Fallout",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "Pulls off an impossible helicopter chase",
+            "Author",
+            "Mission: Impossible - Fallout",
+        )
+        is True
+    )
+
+    # Rare 4-letter segments are now caught; common 4-letter words and years are not
+    assert (
+        curator._is_valid_review(
+            "Massive sandworms on dune look unbelievable",
+            "Author",
+            "Dune: Part Two",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "Best solo thor adventure in years",
+            "Author",
+            "Thor: Ragnarok",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "Classic acme cartoon physics brought to live action",
+            "Author",
+            "Coyote vs. Acme",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "Glowing neon grid aesthetics straight out of tron",
+            "Author",
+            "Tron: Legacy",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "A dazzling sci-fi epic made in 2001 wouldn't feel this fresh",
+            "Author",
+            "2001: A Space Odyssey",
+        )
+        is True
+    )
+    assert (
+        curator._is_valid_review(
+            "Every love scene feels honest and tender",
+            "Author",
+            "Love and Mercy",
+        )
+        is True
+    )
+    assert (
+        curator._is_valid_review(
+            "Relentlessly fast editing keeps your pulse up",
+            "Author",
+            "Fast & Furious",
+        )
+        is True
+    )
+    assert (
+        curator._is_valid_review(
+            "Glad I did not pay the full bill for a matinee",
+            "Author",
+            "Kill Bill: Vol. 1",
+        )
+        is True
+    )
+
+    # Hyphenated compound franchises are not weakened by wordfreq tokenization
+    assert (
+        curator._is_valid_review(
+            "My favorite x-men prequel by a mile",
+            "Author",
+            "X-Men: First Class",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "Easily the funniest spider-man outing yet",
+            "Author",
+            "Spider-Man: No Way Home",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "Lighthearted ant-man heist energy throughout",
+            "Author",
+            "Ant-Man and the Wasp",
+        )
+        is False
+    )
+
+    # Conjunction proper nouns and nested colon + conjunction segments are caught
+    assert (
+        curator._is_valid_review(
+            "Peak buddy road energy like thelma all over again",
+            "Author",
+            "Thelma & Louise",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "Peak buddy road energy with louise stealing scenes",
+            "Author",
+            "Thelma & Louise",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "Stop-motion charm with gromit doing all the heavy lifting",
+            "Author",
+            "Wallace & Gromit: The Curse of the Were-Rabbit",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "Stoner comedy perfection whenever harold loses his cool",
+            "Author",
+            "Harold & Kumar Go to White Castle",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "Baby grogu steals every single frame of this adventure",
+            "Author",
+            "Star Wars: The Mandalorian and Grogu",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "A lone mandalorian bounty hunter takes center stage",
+            "Author",
+            "Star Wars: The Mandalorian and Grogu",
+        )
+        is False
+    )
+
+    # Non-English / rare proper nouns are caught while generic companion segments stay allowed
+    assert (
+        curator._is_valid_review(
+            "Mythic silent spectacle centered on siegfried and fate",
+            "Author",
+            "Die Nibelungen: Siegfried",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "Poetic meditation reminiscent of nostos in its pacing",
+            "Author",
+            "Nostos: The Return",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "A quiet return to handmade filmmaking",
+            "Author",
+            "Nostos: The Return",
+        )
+        is True
+    )
+
+    # Single-word common titles remain strictly blocked on full/article-stripped title
+    assert (
+        curator._is_valid_review(
+            "Chilling portrayal of a lone witch in the woods",
+            "Author",
+            "The Witch",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "A quiet meditation on finding peace after grief",
+            "Author",
+            "Peace",
+        )
+        is False
+    )
+    assert (
+        curator._is_valid_review(
+            "Every shadow in the hallway feels alive",
+            "Author",
+            "Shadow",
+        )
+        is False
+    )
+
+
 def test_review_validation_self_promo_vs_meta_commentary():
     curator = ReviewCurator(api_key="fake_key")
     # Self-promotion / broken links / URLs are rejected
