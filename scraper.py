@@ -8,6 +8,7 @@ import textwrap
 import time
 import unicodedata
 from datetime import date, timedelta
+from functools import lru_cache
 
 import dotenv
 import yaml
@@ -17,6 +18,7 @@ from letterboxdpy.core.scraper import Scraper
 from letterboxdpy.movie import Movie
 from loguru import logger
 from pydantic import BaseModel, Field
+from wordfreq import zipf_frequency
 
 DEFAULT_MODEL = "gemini-helium"
 FALLBACK_MODELS = ("gemini-4-hydrogen", "gemini-3.5-flash-lite")
@@ -45,144 +47,93 @@ def _parse_fallback_models(
 
 
 _INVISIBLE_TEXT_RE = re.compile(r"[\u200b\u200c\ufeff\u00ad]")
-_TITLE_SEGMENT_SPLIT_RE = re.compile(
-    r"(?:\s*:\s*|\s+[—–-]\s+|\s+&\s+|\s+and\s+|\s+vs\.?\s+)", re.IGNORECASE
-)
-_GENERIC_TITLE_WORDS = frozenset(
-    {
-        "part",
-        "chapter",
-        "movie",
-        "story",
-        "night",
-        "world",
-        "house",
-        "blood",
-        "death",
-        "heart",
-        "dream",
-        "light",
-        "black",
-        "white",
-        "green",
-        "first",
-        "final",
-        "great",
-        "little",
-        "young",
-        "american",
-        "summer",
-        "winter",
-        "secret",
-        "return",
-        "forever",
-        "after",
-        "before",
-        "never",
-        "always",
-        "every",
-        "about",
-        "under",
-        "above",
-        "between",
-        "inside",
-        "outside",
-        "people",
-        "women",
-        "woman",
-        "girls",
-        "mother",
-        "father",
-        "brother",
-        "sister",
-        "family",
-        "friends",
-        "friend",
-        "lovers",
-        "heaven",
-        "earth",
-        "water",
-        "space",
-        "future",
-        "history",
-        "music",
-        "dance",
-        "party",
-        "holiday",
-        "school",
-        "street",
-        "island",
-        "river",
-        "mountain",
-        "forest",
-        "garden",
-        "shadow",
-        "mirror",
-        "golden",
-        "silver",
-        "broken",
-        "fallen",
-        "rising",
-        "living",
-        "dying",
-        "calling",
-        "waiting",
-        "running",
-        "walking",
-        "falling",
-        "missing",
-        "stolen",
-        "hidden",
-        "lost",
-        "found",
-        "home",
-        "life",
-        "love",
-        "time",
-        "year",
-        "days",
-        "thing",
-        "things",
-        "place",
-        "point",
-        "money",
-        "power",
-        "truth",
-        "grace",
-        "mercy",
-        "glory",
-        "honor",
-        "pride",
-        "shame",
-        "guilt",
-        "anger",
-        "peace",
-        "magic",
-        "ghost",
-        "angel",
-        "devil",
-        "witch",
-        "queen",
-        "prince",
-        "king",
-        "knight",
-        "master",
-        "doctor",
-        "killer",
-        "hunter",
-        "stranger",
-        "monster",
-        "dragon",
-        "animal",
-        "human",
-        "child",
-        "children",
-        "super",
-        "ultra",
-        "mega",
-        "hyper",
-    }
-)
+_DASH_TITLE_SPLIT_RE = re.compile(r"\s+[—–-]\s+")
+_STRONG_TITLE_SPLIT_RE = re.compile(r"(?:\s*:\s*|\s+vs\.?\s+)", re.IGNORECASE)
+_CONJUNCTION_TITLE_SPLIT_RE = re.compile(r"(?:\s+&\s+|\s+and\s+)", re.IGNORECASE)
+_LEADING_ARTICLE_RE = re.compile(r"^(?:the|a|an)\s+")
+_SINGLE_PLAIN_WORD_RE = re.compile(r"[^\W\d_]+")
+
+# English Zipf frequency thresholds (0 = absent, ~7.7 = "the").
+# Single-word segments below the threshold are treated as distinctive title leaks;
+# common everyday words above it are exempted to prevent false positives.
+_STRONG_SEGMENT_MAX_ZIPF = 4.30
+_CONJUNCTION_SEGMENT_MAX_ZIPF = 4.10
+_SHORT_SEGMENT_MAX_ZIPF = 3.80
+
+
+def _is_distinctive_title_segment(segment: str, *, from_conjunction: bool) -> bool:
+    """Return True if a title segment is distinctive enough to act as a leak phrase."""
+    if not segment or not any(ch.isalpha() for ch in segment):
+        return False
+
+    if _SINGLE_PLAIN_WORD_RE.fullmatch(segment):
+        if len(segment) < 4:
+            return False
+        if len(segment) == 4:
+            return zipf_frequency(segment, "en") < _SHORT_SEGMENT_MAX_ZIPF
+        threshold = (
+            _CONJUNCTION_SEGMENT_MAX_ZIPF
+            if from_conjunction
+            else _STRONG_SEGMENT_MAX_ZIPF
+        )
+        return zipf_frequency(segment, "en") < threshold
+
+    # Multi-word, hyphenated, or punctuated compounds (e.g. "spider-man", "x-men", "star wars")
+    # are kept directly rather than decomposed by wordfreq's tokenizer.
+    return len(segment) >= 5
+
+
+@lru_cache(maxsize=512)
+def _extract_title_leak_phrases(title: str) -> tuple[str, ...]:
+    """Extract exact, article-stripped, and distinctive multi-part title phrases."""
+    t_lower = title.lower()
+    t_no_year = re.sub(r"\s*\(\d{4}\)\s*$", "", t_lower).strip()
+    if not t_no_year:
+        return ()
+
+    phrases: list[str] = []
+    seen: set[str] = set()
+
+    def _add(phrase: str) -> None:
+        if phrase and phrase not in seen:
+            seen.add(phrase)
+            phrases.append(phrase)
+
+    def _strip_article(segment: str) -> str:
+        return _LEADING_ARTICLE_RE.sub("", segment.strip()).strip()
+
+    # Full title and article-stripped full title are never exempted by frequency.
+    _add(t_no_year)
+    t_no_article = _strip_article(t_no_year)
+    if t_no_article != t_no_year and len(t_no_article) >= 4:
+        _add(t_no_article)
+
+    dash_parts = _DASH_TITLE_SPLIT_RE.split(t_no_year)
+    if len(dash_parts) > 1:
+        for dp in dash_parts:
+            cleaned = _strip_article(dp)
+            if _is_distinctive_title_segment(cleaned, from_conjunction=False):
+                _add(cleaned)
+
+    for dp in dash_parts:
+        strong_parts = _STRONG_TITLE_SPLIT_RE.split(dp)
+        if len(strong_parts) > 1:
+            for sp in strong_parts:
+                cleaned = _strip_article(sp)
+                if _is_distinctive_title_segment(cleaned, from_conjunction=False):
+                    _add(cleaned)
+
+        for sp in strong_parts:
+            conj_parts = _CONJUNCTION_TITLE_SPLIT_RE.split(sp)
+            if len(conj_parts) > 1:
+                for cp in conj_parts:
+                    cleaned = _strip_article(cp)
+                    if _is_distinctive_title_segment(cleaned, from_conjunction=True):
+                        _add(cleaned)
+
+    return tuple(phrases)
+
+
 _COMMON_PUNCT = frozenset(".,!?;:'\"()-–—…/&%$#@+*[]{}<>~`^|\\")
 _SELF_PROMO_PATTERNS = (
     re.compile(
@@ -367,26 +318,7 @@ class ReviewCurator:
     @classmethod
     def _title_leak_phrases(cls, title: str) -> list[str]:
         """Extract exact, article-stripped, and distinctive multi-part title phrases."""
-        t_lower = title.lower()
-        t_no_year = re.sub(r"\s*\(\d{4}\)\s*$", "", t_lower).strip()
-        if not t_no_year:
-            return []
-
-        phrases = [t_no_year]
-
-        t_no_article = re.sub(r"^(the|a|an)\s+", "", t_no_year).strip()
-        if t_no_article != t_no_year and len(t_no_article) >= 4:
-            phrases.append(t_no_article)
-
-        segments = _TITLE_SEGMENT_SPLIT_RE.split(t_no_year)
-        if len(segments) > 1:
-            for seg in segments:
-                cleaned = re.sub(r"^(the|a|an)\s+", "", seg.strip()).strip()
-                if len(cleaned) >= 5 and cleaned not in _GENERIC_TITLE_WORDS:
-                    if cleaned not in phrases:
-                        phrases.append(cleaned)
-
-        return phrases
+        return list(_extract_title_leak_phrases(title))
 
     @staticmethod
     def _is_self_promo(text: str) -> bool:
