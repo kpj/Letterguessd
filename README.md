@@ -9,7 +9,7 @@ A Letterboxd-inspired movie guessing game. Guess the movie based on popular revi
 
 1. You are presented with one review at a time.
 2. Guess the movie title in the input box.
-3. If your guess is wrong or you skip, the next review is revealed.
+3. Each wrong guess reveals the next review along with attribute feedback (year, genres, runtime, director, and shared cast).
 4. You have **10 guesses** total.
 5. Win by guessing the movie correctly!
 
