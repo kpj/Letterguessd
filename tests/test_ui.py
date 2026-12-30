@@ -1788,3 +1788,71 @@ def test_alternate_imdb_title_autocomplete_and_win(page: Page, dev_server):
     page.click("#guess-button")
     expect(page.locator("#end-screen")).to_be_visible()
     expect(page.locator("#end-title")).to_have_text("Excellent!")
+
+
+def test_shard_prefetch_on_autocomplete_and_optimistic_hydration(
+    page: Page, dev_server
+):
+    shard_hex = f"{shard_index_for_id('tt0468569', 8):02x}.json"
+    page.add_init_script(
+        """
+        window.__shardRequests = [];
+        window.__shardGate = new Promise((resolve) => {
+            window.__releaseShards = resolve;
+        });
+        const origFetch = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            if (url.includes('movie_meta/')) {
+                window.__shardRequests.push(url);
+                return window.__shardGate.then(() => origFetch(input, init));
+            }
+            return origFetch(input, init);
+        };
+        """
+    )
+
+    page.goto(dev_server)
+    expect(page.locator(".review-text").first).to_have_text("A dream within a dream.")
+
+    page.fill("#guess-input", "The Dark Knight")
+    expect(page.locator("#autocomplete-list")).to_be_visible()
+    page.locator(".autocomplete-item", has_text="The Dark Knight").click()
+
+    # Selecting the suggestion triggers shard prefetch BEFORE clicking Guess
+    assert any(shard_hex in url for url in page.evaluate("window.__shardRequests")), (
+        page.evaluate("window.__shardRequests")
+    )
+
+    # Submitting while shards are still pending renders Year/Genres/Runtime + next review immediately
+    page.click("#guess-button")
+    card = page.locator(".guess-card.is-wrong.has-feedback").first
+    expect(card).to_be_visible()
+    expect(card.locator('.feedback-pill[data-attr="year"]')).to_contain_text("2008")
+    expect(card.locator('.feedback-pill[data-attr="genres"]')).to_contain_text("Action")
+    expect(card.locator('.feedback-pill[data-attr="runtime"]')).to_contain_text("152m")
+    expect(card.locator(".feedback-pill.is-loading")).to_have_count(2)
+    expect(page.locator(".review-text").nth(1)).to_have_text("Second review clue.")
+    expect(page.locator("#guess-button")).to_be_enabled()
+
+    # Win immediately while shards are still pending, then release shards to verify in-place hydration
+    page.fill("#guess-input", "Inception")
+    page.click("#guess-button")
+    expect(page.locator("#end-screen")).to_be_visible()
+
+    page.evaluate("window.__releaseShards()")
+    expect(card.locator(".feedback-pill.is-loading")).to_have_count(0)
+    expect(card.locator('.feedback-pill[data-attr="director"]')).to_contain_text(
+        "Christopher Nolan"
+    )
+    expect(card.locator('.feedback-pill[data-attr="cast"]')).to_contain_text(
+        "Cillian Murphy"
+    )
+    expected_grid = "\n".join(
+        [
+            SHARE_HEADER,
+            "🟨🟨🟩🟩🟩",
+            "🟩🟩🟩🟩🟩",
+        ]
+    )
+    expect(page.locator("#share-preview")).to_have_text(expected_grid)

@@ -345,6 +345,23 @@ header p {
     opacity: 0.75;
 }
 
+.feedback-pill.is-loading {
+    opacity: 0.65;
+}
+
+.feedback-pill.is-loading .feedback-value {
+    animation: pulseMuted 1.1s ease-in-out infinite;
+}
+
+@keyframes pulseMuted {
+    0%, 100% {
+        opacity: 0.45;
+    }
+    50% {
+        opacity: 0.85;
+    }
+}
+
 .feedback-dir {
     font-size: 0.7rem;
     font-weight: 700;

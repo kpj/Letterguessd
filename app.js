@@ -7,6 +7,7 @@
     const RUNTIME_CLOSE_THRESHOLD = 25;
     const REMAKE_YEAR_DIFF_THRESHOLD = 3;
     const SHARE_GRID_HEADER = '📅🎭⏳🎬👥';
+    const HAS_NON_ASCII = /[^\x00-\x7f]/;
 
     const GENRE_ALIASES = {
         'sci-fi': 'science fiction',
@@ -71,6 +72,14 @@
 
     function normalizeTitle(title) {
         if (!title) return '';
+        if (!HAS_NON_ASCII.test(title)) {
+            return title
+                .replace(/&/g, ' and ')
+                .toLowerCase()
+                .replace(/[^a-z0-9\s]/g, '')
+                .replace(/\s+/g, ' ')
+                .trim();
+        }
         return title
             .normalize('NFD')
             .replace(/[\u0300-\u036f]/g, '')
@@ -110,7 +119,10 @@
     }
 
     function stripLeadingArticle(norm) {
-        return norm.replace(/^(the|a|an)\s+/, '');
+        if (norm.startsWith('the ')) return norm.slice(4);
+        if (norm.startsWith('an ')) return norm.slice(3);
+        if (norm.startsWith('a ')) return norm.slice(2);
+        return norm;
     }
 
     function extractSequelTokens(norm) {
@@ -182,7 +194,7 @@
         }
     }
 
-    function makeCatalogEntry(id, title, year, runtime, genres, directors, cast, entries, dedupeSet) {
+    function makeCatalogEntry(id, title, year, runtime, genres, directors, cast, entries, dedupeSet, genresPreFiltered = false) {
         if (typeof title !== 'string') return null;
         const cleaned = title.trim();
         if (!cleaned) return null;
@@ -203,7 +215,7 @@
             normNoArticle: stripLeadingArticle(norm),
             year: parsedYear,
             runtime: parseRuntime(runtime),
-            genres: filterComparableGenres(genres),
+            genres: genresPreFiltered ? genres : filterComparableGenres(genres),
             directors: Array.isArray(directors) ? directors.filter(d => typeof d === 'string' && d.trim()) : null,
             cast: Array.isArray(cast) ? cast.filter(c => typeof c === 'string' && c.trim()) : null,
             hasDuplicateTitle: false
@@ -232,16 +244,39 @@
     function parseCatalogPayload(data) {
         if (data && typeof data === 'object' && !Array.isArray(data) && data.v === 2 && Array.isArray(data.movies)) {
             const genreTable = Array.isArray(data.genres) ? data.genres : [];
+            const cleanedGenres = new Array(genreTable.length);
+            const isStandardGenre = new Array(genreTable.length);
+            for (let i = 0; i < genreTable.length; i++) {
+                const g = genreTable[i];
+                const clean = typeof g === 'string' ? g.trim().replace(/\s+/g, ' ') : '';
+                cleanedGenres[i] = clean;
+                isStandardGenre[i] = Boolean(clean && STANDARD_MOVIE_GENRES.has(clean.toLowerCase()));
+            }
             const entries = [];
             const dedupeSet = new Set();
             for (let i = 0; i < data.movies.length; i++) {
                 const row = data.movies[i];
                 if (!Array.isArray(row) || row.length < 2) continue;
                 const genreIdxs = Array.isArray(row[4]) ? row[4] : [];
-                const genres = genreIdxs
-                    .map(idx => (Number.isInteger(idx) && idx >= 0 && idx < genreTable.length ? genreTable[idx] : null))
-                    .filter(Boolean);
-                makeCatalogEntry(row[0], row[1], row[2], row[3], genres, null, null, entries, dedupeSet);
+                let genres = [];
+                if (genreIdxs.length > 0) {
+                    let hasStandard = false;
+                    for (let j = 0; j < genreIdxs.length; j++) {
+                        const idx = genreIdxs[j];
+                        if (Number.isInteger(idx) && idx >= 0 && idx < cleanedGenres.length && isStandardGenre[idx]) {
+                            hasStandard = true;
+                            break;
+                        }
+                    }
+                    for (let j = 0; j < genreIdxs.length; j++) {
+                        const idx = genreIdxs[j];
+                        if (!Number.isInteger(idx) || idx < 0 || idx >= cleanedGenres.length) continue;
+                        if (hasStandard ? isStandardGenre[idx] : Boolean(cleanedGenres[idx])) {
+                            genres.push(cleanedGenres[idx]);
+                        }
+                    }
+                }
+                makeCatalogEntry(row[0], row[1], row[2], row[3], genres, null, null, entries, dedupeSet, true);
             }
             refreshDuplicateTitleFlags(entries);
             return {
@@ -341,8 +376,12 @@
         if (noArtMatch) return noArtMatch;
 
         const fuzzyMatches = entries.filter(e => {
-            if (extractSequelTokens(e.norm) !== gSeq) return false;
-            return isFuzzyMatch(g, e.norm) || (gNoArt !== g || e.normNoArticle !== e.norm ? isFuzzyMatch(gNoArt, e.normNoArticle) : false);
+            const checkNoArt = gNoArt !== g || e.normNoArticle !== e.norm;
+            if (Math.abs(g.length - e.norm.length) > 3 && (!checkNoArt || Math.abs(gNoArt.length - e.normNoArticle.length) > 3)) {
+                return false;
+            }
+            const fuzzy = isFuzzyMatch(g, e.norm) || (checkNoArt ? isFuzzyMatch(gNoArt, e.normNoArticle) : false);
+            return fuzzy && extractSequelTokens(e.norm) === gSeq;
         });
         if (yearHint !== null) {
             const nearFuzzy = fuzzyMatches.filter(e => e.year !== null && Math.abs(e.year - yearHint) <= 1);
@@ -513,6 +552,7 @@
         let catalogLoaded = false;
         let catalogLoadPromise = null;
         const metaShardCache = new Map();
+        const metaShardData = new Map();
         let currentMatches = [];
         let activeSuggestionIndex = -1;
         let selectedCatalogEntry = null;
@@ -624,6 +664,25 @@
             return catalogEntries.find(e => e.norm === tNorm && e.year === null) || null;
         }
 
+        function extractPeopleFromShard(shard, movieId) {
+            if (!shard || !Array.isArray(shard.p) || !shard.m || typeof shard.m !== 'object') {
+                return null;
+            }
+            const pair = shard.m[movieId];
+            if (!Array.isArray(pair) || pair.length !== 2) return null;
+            const resolve = (idxs) => (Array.isArray(idxs)
+                ? idxs.map(i => (Number.isInteger(i) && i >= 0 && i < shard.p.length ? shard.p[i] : null)).filter(Boolean)
+                : []);
+            return { directors: resolve(pair[0]), cast: resolve(pair[1]) };
+        }
+
+        function getCachedMoviePeopleMeta(movieId) {
+            if (!movieId || !catalogShardCount) return { ready: true, people: null };
+            const hex = shardIndexForId(movieId, catalogShardCount).toString(16).padStart(2, '0');
+            if (!metaShardData.has(hex)) return { ready: false, people: null };
+            return { ready: true, people: extractPeopleFromShard(metaShardData.get(hex), movieId) };
+        }
+
         function fetchMoviePeopleMeta(movieId) {
             if (!movieId || !catalogShardCount) return Promise.resolve(null);
             const hex = shardIndexForId(movieId, catalogShardCount).toString(16).padStart(2, '0');
@@ -633,20 +692,14 @@
                     .catch(err => {
                         console.warn(`Metadata shard ${hex} unavailable:`, err);
                         return null;
+                    })
+                    .then(shard => {
+                        metaShardData.set(hex, shard);
+                        return shard;
                     });
                 metaShardCache.set(hex, promise);
             }
-            return metaShardCache.get(hex).then(shard => {
-                if (!shard || !Array.isArray(shard.p) || !shard.m || typeof shard.m !== 'object') {
-                    return null;
-                }
-                const pair = shard.m[movieId];
-                if (!Array.isArray(pair) || pair.length !== 2) return null;
-                const resolve = (idxs) => (Array.isArray(idxs)
-                    ? idxs.map(i => (Number.isInteger(i) && i >= 0 && i < shard.p.length ? shard.p[i] : null)).filter(Boolean)
-                    : []);
-                return { directors: resolve(pair[0]), cast: resolve(pair[1]) };
-            });
+            return metaShardCache.get(hex).then(shard => extractPeopleFromShard(shard, movieId));
         }
 
         function enrichTargetMovieMeta() {
@@ -935,6 +988,9 @@
 
         function selectSuggestion(entry) {
             selectedCatalogEntry = entry;
+            if (entry && entry.id && entry.directors === null && entry.cast === null && catalogShardCount > 0) {
+                fetchMoviePeopleMeta(entry.id);
+            }
             guessInput.value = entry.hasDuplicateTitle && entry.year
                 ? `${entry.title} (${entry.year})`
                 : entry.title;
@@ -1052,16 +1108,25 @@
             return chips;
         }
 
-        function createFeedbackGrid(feedback) {
+        function createLoadingPill(attrKey, labelText) {
+            const pill = createFeedbackPill(attrKey, 'loading', labelText);
+            const val = document.createElement('div');
+            val.className = 'feedback-value is-muted';
+            val.textContent = 'Loading…';
+            pill.appendChild(val);
+            return pill;
+        }
+
+        function createFeedbackGrid(feedback, { peopleLoading = false } = {}) {
             const grid = document.createElement('div');
             grid.className = 'feedback-grid';
 
-            if (feedback.year && feedback.year.status !== 'unknown') {
+            if (feedback && feedback.year && feedback.year.status !== 'unknown') {
                 grid.appendChild(createNumericFeedbackPill(
                     'year', feedback.year, 'Year', String(feedback.year.value), '↑ Newer', '↓ Older'
                 ));
             }
-            if (feedback.genres && feedback.genres.status !== 'unknown') {
+            if (feedback && feedback.genres && feedback.genres.status !== 'unknown') {
                 const pill = createFeedbackPill('genres', feedback.genres.status, 'Genres');
                 const items = feedback.genres.items.map(item => ({
                     name: item.name,
@@ -1070,12 +1135,17 @@
                 pill.appendChild(createChipsContainer('genre-chips', items, 'genre-chip'));
                 grid.appendChild(pill);
             }
-            if (feedback.runtime && feedback.runtime.status !== 'unknown') {
+            if (feedback && feedback.runtime && feedback.runtime.status !== 'unknown') {
                 grid.appendChild(createNumericFeedbackPill(
                     'runtime', feedback.runtime, 'Runtime', `${feedback.runtime.value}m`, '↑ Longer', '↓ Shorter'
                 ));
             }
-            if (feedback.director && feedback.director.status !== 'unknown') {
+            if (peopleLoading) {
+                grid.appendChild(createLoadingPill('director', 'Director'));
+                grid.appendChild(createLoadingPill('cast', 'Shared Cast'));
+                return grid;
+            }
+            if (feedback && feedback.director && feedback.director.status !== 'unknown') {
                 const pill = createFeedbackPill('director', feedback.director.status, 'Director');
                 const items = feedback.director.items.map(item => ({
                     name: item.name,
@@ -1084,7 +1154,7 @@
                 pill.appendChild(createChipsContainer('person-chips', items, 'person-chip', 2));
                 grid.appendChild(pill);
             }
-            if (feedback.cast && feedback.cast.status !== 'unknown') {
+            if (feedback && feedback.cast && feedback.cast.status !== 'unknown') {
                 const pill = createFeedbackPill('cast', feedback.cast.status, 'Shared Cast');
                 if (feedback.cast.shared.length > 0) {
                     const items = feedback.cast.shared.map(name => ({ name, className: 'person-chip is-exact' }));
@@ -1101,10 +1171,10 @@
             return grid;
         }
 
-        function appendGuessCard(isSkip, displayTitle, feedback) {
-            const guessCard = document.createElement('div');
+        function populateGuessCard(guessCard, isSkip, displayTitle, feedback, { peopleLoading = false } = {}) {
+            guessCard.textContent = '';
 
-            if (!isSkip && feedback && feedback.hasAny) {
+            if (!isSkip && ((feedback && feedback.hasAny) || peopleLoading)) {
                 guessCard.className = 'guess-card is-wrong has-feedback';
 
                 const header = document.createElement('div');
@@ -1121,7 +1191,7 @@
                 header.appendChild(statusIcon);
                 header.appendChild(guessText);
                 guessCard.appendChild(header);
-                guessCard.appendChild(createFeedbackGrid(feedback));
+                guessCard.appendChild(createFeedbackGrid(feedback, { peopleLoading }));
             } else {
                 guessCard.className = `guess-card is-${isSkip ? 'skip' : 'wrong'}`;
 
@@ -1135,27 +1205,47 @@
                 guessCard.appendChild(statusIcon);
                 guessCard.appendChild(guessText);
             }
-
-            reviewsContainer.appendChild(guessCard);
-            scrollToBottom(guessCard);
         }
 
-        function finishWrongOrSkipTurn(isSkip, displayTitle, feedback) {
-            guessHistory.push({
+        function appendGuessCard(isSkip, displayTitle, feedback, options) {
+            const guessCard = document.createElement('div');
+            populateGuessCard(guessCard, isSkip, displayTitle, feedback, options);
+            reviewsContainer.appendChild(guessCard);
+            scrollToBottom(guessCard);
+            return guessCard;
+        }
+
+        function updateGuessCardFeedback(guessCard, displayTitle, fullFeedback) {
+            if (!guessCard) return;
+            if (fullFeedback && fullFeedback.hasAny && guessCard.classList.contains('has-feedback')) {
+                const oldGrid = guessCard.querySelector('.feedback-grid');
+                const newGrid = createFeedbackGrid(fullFeedback);
+                if (oldGrid) {
+                    oldGrid.replaceWith(newGrid);
+                    return;
+                }
+            }
+            populateGuessCard(guessCard, false, displayTitle, fullFeedback);
+        }
+
+        function finishWrongOrSkipTurn(isSkip, displayTitle, feedback, options) {
+            const historyEntry = {
                 type: isSkip ? 'skip' : 'wrong',
                 title: isSkip ? 'Skipped' : displayTitle,
                 feedback: feedback || null
-            });
+            };
+            guessHistory.push(historyEntry);
             updateGuessesDisplay();
-            appendGuessCard(isSkip, displayTitle, feedback);
+            const cardEl = appendGuessCard(isSkip, displayTitle, feedback, options);
 
             if (guessesMade >= MAX_GUESSES) {
                 endGame(false);
-                return;
+                return { cardEl, historyEntry };
             }
             if (currentReviewIndex < gameData.reviews.length) {
                 revealNextReview();
             }
+            return { cardEl, historyEntry };
         }
 
         async function handleGuess(isSkip = false) {
@@ -1174,6 +1264,8 @@
             updateActionControls();
             let displayTitle = isSkip ? 'Skipped' : guess;
             let feedback = null;
+            let peopleLoading = false;
+            let pendingHydration = null;
             try {
                 if (!isSkip && !catalogLoaded && catalogLoadPromise) {
                     await catalogLoadPromise;
@@ -1216,15 +1308,58 @@
                     const needsPeopleFetch = matchedEntry.directors === null
                         && matchedEntry.cast === null
                         && Boolean(matchedEntry.id && catalogShardCount > 0);
-                    const [targetMeta, people] = (!needsPeopleFetch && targetEnrichDone && targetEnrichedMeta)
-                        ? [targetEnrichedMeta, { directors: matchedEntry.directors || [], cast: matchedEntry.cast || [] }]
-                        : await Promise.all([
-                            targetEnrichPromise || Promise.resolve(getBaseTargetMeta()),
-                            needsPeopleFetch
-                                ? fetchMoviePeopleMeta(matchedEntry.id)
-                                : Promise.resolve({ directors: matchedEntry.directors || [], cast: matchedEntry.cast || [] })
-                        ]);
-                    feedback = compareMovieAttributes({
+                    const cachedGuessPeople = needsPeopleFetch
+                        ? getCachedMoviePeopleMeta(matchedEntry.id)
+                        : {
+                            ready: true,
+                            people: { directors: matchedEntry.directors || [], cast: matchedEntry.cast || [] }
+                        };
+                    const peopleReady = targetEnrichDone && Boolean(targetEnrichedMeta) && cachedGuessPeople.ready;
+
+                    if (peopleReady) {
+                        const ppl = cachedGuessPeople.people || {};
+                        feedback = compareMovieAttributes({
+                            title: matchedEntry.title,
+                            year: matchedEntry.year,
+                            runtime: matchedEntry.runtime,
+                            genres: matchedEntry.genres,
+                            directors: ppl.directors || [],
+                            cast: ppl.cast || []
+                        }, targetEnrichedMeta);
+                    } else {
+                        peopleLoading = true;
+                        feedback = compareMovieAttributes({
+                            title: matchedEntry.title,
+                            year: matchedEntry.year,
+                            runtime: matchedEntry.runtime,
+                            genres: matchedEntry.genres,
+                            directors: [],
+                            cast: []
+                        }, targetEnrichedMeta || getBaseTargetMeta());
+                        pendingHydration = { matchedEntry, needsPeopleFetch };
+                    }
+                }
+            } finally {
+                isSubmittingGuess = false;
+                updateActionControls();
+            }
+
+            const { cardEl, historyEntry } = finishWrongOrSkipTurn(
+                isSkip,
+                displayTitle,
+                feedback,
+                { peopleLoading }
+            );
+
+            if (pendingHydration) {
+                const { matchedEntry, needsPeopleFetch } = pendingHydration;
+                Promise.all([
+                    targetEnrichPromise || Promise.resolve(getBaseTargetMeta()),
+                    needsPeopleFetch
+                        ? fetchMoviePeopleMeta(matchedEntry.id)
+                        : Promise.resolve({ directors: matchedEntry.directors || [], cast: matchedEntry.cast || [] })
+                ]).then(([targetMeta, people]) => {
+                    const fullFeedback = compareMovieAttributes({
                         title: matchedEntry.title,
                         year: matchedEntry.year,
                         runtime: matchedEntry.runtime,
@@ -1232,13 +1367,13 @@
                         directors: (people && people.directors) || [],
                         cast: (people && people.cast) || []
                     }, targetMeta);
-                }
-            } finally {
-                isSubmittingGuess = false;
-                updateActionControls();
+                    historyEntry.feedback = fullFeedback;
+                    updateGuessCardFeedback(cardEl, displayTitle, fullFeedback);
+                    if (isGameOver && sharePreview) {
+                        sharePreview.textContent = buildShareGrid(guessHistory);
+                    }
+                });
             }
-
-            finishWrongOrSkipTurn(isSkip, displayTitle, feedback);
         }
 
         function updateActionControls() {
@@ -1248,6 +1383,7 @@
 
             if (guessButton) {
                 guessButton.disabled = isSubmittingGuess || isGameOver;
+                guessButton.textContent = isSubmittingGuess ? 'Checking…' : 'Guess';
             }
             if (skipButton) {
                 skipButton.disabled = onLastGuess || noMoreReviews || isGameOver || isSubmittingGuess;
