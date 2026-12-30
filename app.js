@@ -894,12 +894,26 @@
                 textEl.className = 'review-text';
                 textEl.textContent = review.text;
 
+                const reviewNumber = currentReviewIndex + 1;
+                const totalReviews = Math.max(reviewNumber, Math.min(gameData.reviews.length, MAX_GUESSES));
+
+                const footerEl = document.createElement('div');
+                footerEl.className = 'review-footer';
+
+                const indexEl = document.createElement('span');
+                indexEl.className = 'review-index';
+                indexEl.textContent = `${reviewNumber} / ${totalReviews}`;
+                indexEl.setAttribute('aria-label', `Review ${reviewNumber} of ${totalReviews}`);
+
                 const authorEl = document.createElement('div');
                 authorEl.className = 'review-author';
                 authorEl.textContent = review.author;
 
+                footerEl.appendChild(indexEl);
+                footerEl.appendChild(authorEl);
+
                 card.appendChild(textEl);
-                card.appendChild(authorEl);
+                card.appendChild(footerEl);
                 reviewsContainer.appendChild(card);
 
                 scrollToBottom(card);
