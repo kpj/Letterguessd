@@ -190,10 +190,22 @@ test('genre and person normalization helpers', () => {
     assert.equal(normalizeGenreKey('  Drama  '), 'drama');
 
     assert.deepEqual(
-        filterComparableGenres(['Action', 'Brutal, violent prison drama and revenge', 'Sci-Fi']),
+        filterComparableGenres([
+            'Action',
+            'Brutal, violent prison drama and revenge',
+            'Bloody vampire horror',
+            'Bravery in War',
+            'Epic heroes',
+            'Faith and religion',
+            'Passion and romance',
+            'Relationship comedy',
+            'Song and dance',
+            'Spooky, scary comedy',
+            'Sci-Fi',
+        ]),
         ['Action', 'Sci-Fi'],
     );
-    // Keeps entries if every label is verbose so legacy data isn't wiped completely
+    // Keeps entries if every label is custom/non-standard so fixtures aren't wiped completely
     assert.deepEqual(
         filterComparableGenres(['Long descriptive theme phrase here']),
         ['Long descriptive theme phrase here'],
@@ -379,7 +391,6 @@ test('buildShareGrid renders Wordle-style multi-row grid', () => {
         },
         { type: 'wrong', feedback: null },
         { type: 'skip' },
-        { type: 'hint' },
         { type: 'correct' },
     ]);
     assert.equal(
@@ -389,7 +400,6 @@ test('buildShareGrid renders Wordle-style multi-row grid', () => {
             '🟨🟨⬛🟩⬛',
             '⬛⬛⬛⬛⬛',
             '⏭️⬛⬛⬛⬛',
-            '🔍⬛⬛⬛⬛',
             '🟩🟩🟩🟩🟩',
         ].join('\n'),
     );

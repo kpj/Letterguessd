@@ -316,6 +316,7 @@ def test_basic_load(page: Page, dev_server):
     page.goto(dev_server)
     expect(page.locator("header h1")).to_have_text("Letterguessd")
     expect(page.locator("#game-id-badge")).to_be_visible()
+    expect(page.locator("#hint-button")).to_have_count(0)
 
 
 def test_multi_day_selection(page: Page, dev_server):
@@ -479,6 +480,87 @@ def test_remake_disambiguation_in_autocomplete_and_guess(page: Page, dev_server)
     expect(page.locator("#end-title")).to_have_text("Excellent!")
 
 
+def test_bare_title_remake_win_vs_explicit_mismatch(page: Page, dev_server):
+    today_name = date.today().strftime("%A").lower()
+    today_id = (date.today() - date(2026, 4, 10)).days
+    dune_1984_payload = {
+        "movies": {
+            today_name: [
+                {
+                    "id": today_id,
+                    "date": date.today().isoformat(),
+                    "title": "Dune",
+                    "year": 1984,
+                    "runtime": 137,
+                    "genres": ["Adventure", "Science Fiction"],
+                    "directors": ["David Lynch"],
+                    "cast": ["Kyle MacLachlan"],
+                    "link": "https://letterboxd.com/film/dune/",
+                    "poster": "",
+                    "reviews": [
+                        {"text": "The sleeper must awaken.", "author": "Paul"},
+                        {"text": "Blue within blue eyes.", "author": "Chani"},
+                    ],
+                }
+            ]
+        }
+    }
+    page.route(
+        "**/movie_data.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(dune_1984_payload),
+        ),
+    )
+
+    page.goto(dev_server)
+    expect(page.locator(".review-text").first).to_have_text("The sleeper must awaken.")
+
+    # Picking Dune (2021) explicitly from autocomplete MUST be marked wrong
+    page.fill("#guess-input", "Dune")
+    page.locator(".autocomplete-item", has_text="2021").click()
+    expect(page.locator("#guess-input")).to_have_value("Dune (2021)")
+    page.click("#guess-button")
+    expect(page.locator("#end-screen")).to_be_hidden()
+    card = page.locator(".guess-card.is-wrong.has-feedback").first
+    expect(card.locator('.feedback-pill[data-attr="year"]')).to_contain_text("2021")
+    expect(card.locator('.feedback-pill[data-attr="year"]')).to_contain_text("↓ Older")
+
+    # Typing bare "Dune" without choosing the 2021 entry must NOT falsely mark it wrong
+    page.fill("#guess-input", "Dune")
+    page.click("#guess-button")
+    expect(page.locator("#end-screen")).to_be_visible()
+    expect(page.locator("#end-title")).to_have_text("Excellent!")
+
+
+def test_slow_catalog_load_waits_for_feedback(page: Page, dev_server):
+    import time
+
+    def delayed_catalog(route):
+        time.sleep(0.35)
+        route.continue_()
+
+    page.route("**/movie_titles.json", delayed_catalog)
+    page.goto(dev_server)
+    expect(page.locator(".review-text").first).to_have_text("A dream within a dream.")
+
+    # Submit immediately before delayed movie_titles.json finishes
+    page.fill("#guess-input", "The Dark Knight")
+    page.click("#guess-button")
+
+    card = page.locator(".guess-card.is-wrong.has-feedback").first
+    expect(card).to_be_visible()
+    expect(card.locator('.feedback-pill[data-attr="year"]')).to_contain_text("2008")
+    expect(card.locator('.feedback-pill[data-attr="runtime"]')).to_contain_text("152m")
+    expect(card.locator('.feedback-pill[data-attr="director"]')).to_contain_text(
+        "Christopher Nolan"
+    )
+    expect(card.locator('.feedback-pill[data-attr="cast"]')).to_contain_text(
+        "Cillian Murphy"
+    )
+
+
 def test_legacy_v1_catalog_and_missing_shard_graceful(page: Page, dev_server):
     # Legacy v1 catalog loads cleanly without feedback cards
     page.route(
@@ -514,15 +596,6 @@ def test_skip_interaction(page: Page, dev_server):
     expect(page.locator(".guess-card.is-skip")).to_be_visible()
 
 
-def test_extra_hint_interaction(page: Page, dev_server):
-    page.goto(dev_server)
-    page.click("#hint-button")
-
-    expect(page.locator(".guess-card.is-hint")).to_be_visible()
-    expect(page.locator(".review-card.hint-card")).to_be_visible()
-    expect(page.locator(".review-card.hint-card")).to_contain_text("2010")
-
-
 def test_guess_matching_robustness(page: Page, dev_server):
     page.goto(dev_server)
 
@@ -547,7 +620,7 @@ def test_guess_matching_robustness(page: Page, dev_server):
     expect(page.locator("#end-title")).to_have_text("Excellent!")
 
 
-def test_xss_escaped_in_reviews_and_hints(page: Page, dev_server):
+def test_xss_escaped_in_reviews_and_links(page: Page, dev_server):
     xss_review = '<img src=x onerror="window.__xss=1">'
     xss_genre = '<img src=x onerror="window.__xss=2">'
     EPOCH = date(2026, 4, 10)
@@ -581,8 +654,6 @@ def test_xss_escaped_in_reviews_and_hints(page: Page, dev_server):
 
     page.goto(dev_server)
     expect(page.locator(".review-text").first).to_have_text(xss_review)
-    page.click("#hint-button")
-    expect(page.locator(".review-card.hint-card")).to_contain_text(xss_genre)
     assert page.evaluate("window.__xss") is None
 
     # Short title "It" rejects fuzzy mismatch "In"
@@ -690,7 +761,6 @@ def test_loss_and_last_guess_disabled_buttons(page: Page, dev_server):
 
     expect(page.locator("#guesses-remaining .highlight")).to_have_text("1")
     expect(page.locator("#skip-button")).to_be_disabled()
-    expect(page.locator("#hint-button")).to_be_disabled()
     expect(page.locator("#guess-prompt")).to_be_visible()
     expect(page.locator("#guess-prompt")).to_contain_text("Final guess")
     expect(page.locator("#guess-input")).to_have_attribute(
@@ -805,7 +875,7 @@ def test_autocomplete_diacritics_and_escape(page: Page, dev_server):
     expect(autocomplete).to_be_hidden()
 
 
-def test_review_progression_punctuation_and_empty_genres_hint(page: Page, dev_server):
+def test_review_progression_and_punctuation(page: Page, dev_server):
     page.goto(dev_server)
     expect(page.locator(".review-text")).to_have_count(1)
 
@@ -821,11 +891,6 @@ def test_review_progression_punctuation_and_empty_genres_hint(page: Page, dev_se
     expect(page.locator(".review-text")).to_have_count(2)
     expect(page.locator(".review-text").nth(1)).to_have_text("Second review clue.")
 
-    # Extra hint hides button and does NOT reveal review #3
-    page.click("#hint-button")
-    expect(page.locator("#hint-button")).to_be_hidden()
-    expect(page.locator(".review-text")).to_have_count(2)
-
     # Skip reveals review #3 (the final review) and prompts user to guess
     page.click("#skip-button")
     expect(page.locator(".review-text")).to_have_count(3)
@@ -834,7 +899,7 @@ def test_review_progression_punctuation_and_empty_genres_hint(page: Page, dev_se
     expect(page.locator("#guess-prompt")).to_be_visible()
     expect(page.locator("#guess-prompt")).to_contain_text("No more reviews")
 
-    # Empty genres array renders N/A cleanly in hint card
+    # Empty genres array on target movie omits the genres pill gracefully
     today_name = date.today().strftime("%A").lower()
     today_id = (date.today() - date(2026, 4, 10)).days
     empty_genres_payload = {
@@ -862,10 +927,11 @@ def test_review_progression_punctuation_and_empty_genres_hint(page: Page, dev_se
         ),
     )
     page.goto(dev_server)
-    page.click("#hint-button")
-    expect(page.locator(".review-card.hint-card .hint-value").nth(1)).to_have_text(
-        "N/A"
-    )
+    page.fill("#guess-input", "The Dark Knight")
+    page.click("#guess-button")
+    card = page.locator(".guess-card.is-wrong.has-feedback").first
+    expect(card).to_be_visible()
+    expect(card.locator('.feedback-pill[data-attr="genres"]')).to_have_count(0)
 
 
 def test_share_output_clipboard_and_mobile_abort(page: Page, browser, dev_server):
@@ -893,7 +959,8 @@ def test_share_output_clipboard_and_mobile_abort(page: Page, browser, dev_server
     page.click("#guess-button")
     expect(page.locator(".guess-card.is-wrong.has-feedback")).to_be_visible()
 
-    page.click("#hint-button")
+    page.click("#skip-button")
+    expect(page.locator(".guess-card.is-skip")).to_be_visible()
 
     page.fill("#guess-input", "Inception")
     page.click("#guess-button")
@@ -903,7 +970,7 @@ def test_share_output_clipboard_and_mobile_abort(page: Page, browser, dev_server
         [
             SHARE_HEADER,
             "🟨🟨🟩🟩🟩",
-            "🔍⬛⬛⬛⬛",
+            "⏭️⬛⬛⬛⬛",
             "🟩🟩🟩🟩🟩",
         ]
     )
@@ -1135,12 +1202,10 @@ def test_end_to_end_scraper_catalog_to_browser_pipeline(mocker, tmp_path, page: 
         page.goto(f"http://127.0.0.1:{port}")
         expect(page.locator(".review-text").first).to_have_text("Pipeline clue 0 text")
 
-        # Hint shows genre only (theme filtered out by scraper)
-        page.click("#hint-button")
-        expect(page.locator(".review-card.hint-card")).to_contain_text("Mystery")
-        expect(page.locator(".review-card.hint-card")).not_to_contain_text(
-            "Spoiler theme"
-        )
+        # Scraper filtered out theme from movie_data.json
+        with open(tmp_path / "movie_data.json", encoding="utf-8") as f:
+            scraped = json.load(f)
+        assert scraped["movies"][today_name][0]["genres"] == ["Mystery"]
 
         # Wrong catalog guess shows attribute feedback from scraper -> build_titles pipeline
         page.fill("#guess-input", "Other Catalog")
@@ -1152,6 +1217,12 @@ def test_end_to_end_scraper_catalog_to_browser_pipeline(mocker, tmp_path, page: 
         )
         expect(fb.locator('.feedback-pill[data-attr="runtime"]')).to_have_class(
             re.compile("is-exact")
+        )
+        expect(fb.locator('.feedback-pill[data-attr="genres"]')).to_contain_text(
+            "Mystery"
+        )
+        expect(fb.locator('.feedback-pill[data-attr="genres"]')).not_to_contain_text(
+            "Spoiler theme"
         )
 
         # Autocomplete finds movie merged from scraper output and wins
@@ -1165,7 +1236,6 @@ def test_end_to_end_scraper_catalog_to_browser_pipeline(mocker, tmp_path, page: 
         expected_grid = "\n".join(
             [
                 SHARE_HEADER,
-                "🔍⬛⬛⬛⬛",
                 "🟨🟨🟩⬛⬛",
                 "🟩🟩🟩🟩🟩",
             ]

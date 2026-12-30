@@ -136,7 +136,13 @@ def test_extract_game_movies_and_merge_backfill(tmp_path):
                             "title": "The Debut",
                             "year": 2026,
                             "runtime": 102,
-                            "genres": ["Drama", "Brutal, violent prison drama"],
+                            "genres": [
+                                "Drama",
+                                "Brutal, violent prison drama",
+                                "Bravery in War",
+                                "Passion and romance",
+                                "Epic heroes",
+                            ],
                             "directors": ["Jane Doe"],
                             "cast": ["Star A"],
                         }
@@ -486,3 +492,101 @@ def test_corrupt_game_files_legacy_cache_and_empty_tsv(tmp_path):
     assert saved["v"] == 2
     assert saved["shards"] == 0
     assert saved["movies"] == [["tt0000001", "Solo", None, None, []]]
+
+
+def test_meta_shards_are_deterministic_and_world_readable(tmp_path):
+    import stat
+
+    from build_titles import _write_json_atomic, _write_meta_shards_atomic
+
+    movies_a = [
+        {
+            "id": "tt0000002",
+            "title": "Movie B",
+            "year": 2020,
+            "runtime": 100,
+            "genres": ["Drama"],
+            "directors": ["Zoe Dir"],
+            "cast": ["Charlie", "Alice"],
+        },
+        {
+            "id": "tt0000001",
+            "title": "Movie A",
+            "year": 2021,
+            "runtime": 110,
+            "genres": ["Drama"],
+            "directors": ["Adam Dir"],
+            "cast": ["Bob", "Alice"],
+        },
+    ]
+    movies_b = list(reversed(movies_a))
+
+    dir_a = tmp_path / "meta_a"
+    dir_b = tmp_path / "meta_b"
+    _write_meta_shards_atomic(str(dir_a), movies_a, shard_count=1)
+    _write_meta_shards_atomic(str(dir_b), movies_b, shard_count=1)
+
+    shard_a_path = dir_a / "00.json"
+    shard_b_path = dir_b / "00.json"
+    raw_a = shard_a_path.read_text(encoding="utf-8")
+    raw_b = shard_b_path.read_text(encoding="utf-8")
+    assert raw_a == raw_b
+
+    parsed = json.loads(raw_a)
+    assert parsed["p"] == sorted(parsed["p"])
+    assert list(parsed["m"].keys()) == ["tt0000001", "tt0000002"]
+    assert stat.S_IMODE(shard_a_path.stat().st_mode) == 0o644
+
+    json_out = tmp_path / "catalog.json"
+    _write_json_atomic(str(json_out), {"ok": True})
+    assert stat.S_IMODE(json_out.stat().st_mode) == 0o644
+
+
+def test_tsv_streamers_handle_reordered_id_columns(tmp_path):
+    from build_titles import load_imdb_cast, load_imdb_directors, load_imdb_names
+
+    basics = tmp_path / "basics_reordered.tsv.gz"
+    crew = tmp_path / "crew_reordered.tsv.gz"
+    principals = tmp_path / "principals_reordered.tsv.gz"
+    names = tmp_path / "names_reordered.tsv.gz"
+
+    _write_tsv_gz(
+        basics,
+        [
+            "titleType\ttconst\tprimaryTitle\tisAdult\tstartYear",
+            "movie\ttt0000001\tReordered Film\t0\t2015",
+        ],
+    )
+    _write_tsv_gz(
+        crew,
+        [
+            "directors\ttconst",
+            "nm0000001\ttt0000001",
+        ],
+    )
+    _write_tsv_gz(
+        principals,
+        [
+            "ordering\tcategory\tnconst\ttconst",
+            "1\tactor\tnm0000002\ttt0000001",
+        ],
+    )
+    _write_tsv_gz(
+        names,
+        [
+            "primaryName\tnconst",
+            "Dir One\tnm0000001",
+            "Act Two\tnm0000002",
+        ],
+    )
+
+    movies = extract_imdb_movies(str(basics), {"tt0000001": 5000})
+    assert [m["title"] for m in movies] == ["Reordered Film"]
+    assert load_imdb_directors(str(crew), {"tt0000001"}) == {"tt0000001": ["nm0000001"]}
+    assert load_imdb_cast(str(principals), {"tt0000001"}) == {
+        "tt0000001": ["nm0000002"]
+    }
+    assert load_imdb_names(str(names), {"nm0000001", "nm0000002"}) == {
+        "nm0000001": "Dir One",
+        "nm0000002": "Act Two",
+    }

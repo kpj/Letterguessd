@@ -31,6 +31,35 @@ GENRE_CANONICAL_MAP = {
     "musical": "Music",
 }
 
+STANDARD_MOVIE_GENRES = frozenset(
+    {
+        "action",
+        "adventure",
+        "animation",
+        "biography",
+        "comedy",
+        "crime",
+        "documentary",
+        "drama",
+        "family",
+        "fantasy",
+        "film-noir",
+        "history",
+        "horror",
+        "music",
+        "musical",
+        "mystery",
+        "romance",
+        "sci-fi",
+        "science fiction",
+        "sport",
+        "tv movie",
+        "thriller",
+        "war",
+        "western",
+    }
+)
+
 _AUTO = object()
 
 
@@ -52,11 +81,6 @@ def normalize_genre_name(genre: str) -> str:
     return GENRE_CANONICAL_MAP.get(cleaned.casefold(), cleaned)
 
 
-def _is_theme_like_genre(genre: str) -> bool:
-    """Detect verbose Letterboxd theme phrases stored in legacy genres lists."""
-    return len(genre) > 25 or len(genre.split()) > 3
-
-
 def _normalize_genres(raw_genres, *, filter_themes: bool = False) -> list[str]:
     if isinstance(raw_genres, str):
         parts = raw_genres.split(",")
@@ -71,9 +95,9 @@ def _normalize_genres(raw_genres, *, filter_themes: bool = False) -> list[str]:
         norm = normalize_genre_name(part)
         if not norm:
             continue
-        if filter_themes and _is_theme_like_genre(norm):
-            continue
         key = norm.casefold()
+        if filter_themes and key not in STANDARD_MOVIE_GENRES:
+            continue
         if key not in seen:
             seen.add(key)
             items.append(norm)
@@ -193,6 +217,10 @@ def extract_imdb_movies(
         max_required_idx = max(id_idx, type_idx, title_idx, adult_idx)
 
         for line in stream:
+            if id_idx == 0:
+                tab = line.find("\t")
+                if tab == -1 or line[:tab] not in votes_by_id:
+                    continue
             parts = line.rstrip("\r\n").split("\t")
             if len(parts) <= max_required_idx:
                 continue
@@ -282,6 +310,10 @@ def load_imdb_directors(
         max_idx = max(id_idx, directors_idx)
 
         for line in stream:
+            if id_idx == 0:
+                tab = line.find("\t")
+                if tab == -1 or line[:tab] not in selected_ids:
+                    continue
             parts = line.rstrip("\r\n").split("\t")
             if len(parts) <= max_idx:
                 continue
@@ -331,6 +363,10 @@ def load_imdb_cast(
         max_idx = max(id_idx, order_idx, nconst_idx, category_idx)
 
         for line in stream:
+            if id_idx == 0:
+                tab = line.find("\t")
+                if tab == -1 or line[:tab] not in selected_ids:
+                    continue
             parts = line.rstrip("\r\n").split("\t")
             if len(parts) <= max_idx:
                 continue
@@ -384,6 +420,10 @@ def load_imdb_names(names_source: str, needed_nconsts: set[str]) -> dict[str, st
         max_idx = max(id_idx, name_idx)
 
         for line in stream:
+            if id_idx == 0:
+                tab = line.find("\t")
+                if tab == -1 or line[:tab] not in needed_nconsts:
+                    continue
             parts = line.rstrip("\r\n").split("\t")
             if len(parts) <= max_idx:
                 continue
@@ -877,6 +917,7 @@ def _write_json_atomic(path: str, payload: dict) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(payload, f, separators=(",", ":"), ensure_ascii=False)
+        os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, path)
     except Exception:
         if os.path.exists(tmp_path):
@@ -893,16 +934,10 @@ def _write_meta_shards_atomic(
     parent_dir = os.path.dirname(abs_meta_dir) or "."
     os.makedirs(parent_dir, exist_ok=True)
 
-    buckets_people: list[list[str]] = [[] for _ in range(shard_count)]
-    buckets_person_idx: list[dict[str, int]] = [{} for _ in range(shard_count)]
-    buckets_movies: list[dict[str, list[list[int]]]] = [{} for _ in range(shard_count)]
-
-    def _intern(bucket_idx: int, name: str) -> int:
-        idx_map = buckets_person_idx[bucket_idx]
-        if name not in idx_map:
-            idx_map[name] = len(buckets_people[bucket_idx])
-            buckets_people[bucket_idx].append(name)
-        return idx_map[name]
+    buckets_people_sets: list[set[str]] = [set() for _ in range(shard_count)]
+    buckets_raw_movies: list[dict[str, tuple[list[str], list[str]]]] = [
+        {} for _ in range(shard_count)
+    ]
 
     for movie in movies:
         dirs = movie.get("directors") or []
@@ -910,25 +945,36 @@ def _write_meta_shards_atomic(
         if not dirs and not cast:
             continue
         bucket_idx = shard_index_for_id(movie["id"], shard_count)
-        dir_idxs = [_intern(bucket_idx, name) for name in dirs]
-        cast_idxs = [_intern(bucket_idx, name) for name in cast]
-        buckets_movies[bucket_idx][movie["id"]] = [dir_idxs, cast_idxs]
+        buckets_people_sets[bucket_idx].update(dirs)
+        buckets_people_sets[bucket_idx].update(cast)
+        buckets_raw_movies[bucket_idx][movie["id"]] = (dirs, cast)
 
     tmp_dir = tempfile.mkdtemp(dir=parent_dir, prefix=".movie_meta_tmp_")
     backup_dir = None
     try:
         for shard_idx in range(shard_count):
+            sorted_people = sorted(buckets_people_sets[shard_idx])
+            person_idx = {name: idx for idx, name in enumerate(sorted_people)}
+            raw_movies = buckets_raw_movies[shard_idx]
+            sorted_movies = {
+                mid: [
+                    [person_idx[name] for name in raw_movies[mid][0]],
+                    [person_idx[name] for name in raw_movies[mid][1]],
+                ]
+                for mid in sorted(raw_movies.keys())
+            }
             shard_path = os.path.join(tmp_dir, f"{shard_idx:02x}.json")
             with open(shard_path, "w", encoding="utf-8") as f:
                 json.dump(
                     {
-                        "p": buckets_people[shard_idx],
-                        "m": buckets_movies[shard_idx],
+                        "p": sorted_people,
+                        "m": sorted_movies,
                     },
                     f,
                     separators=(",", ":"),
                     ensure_ascii=False,
                 )
+            os.chmod(shard_path, 0o644)
 
         if os.path.exists(abs_meta_dir):
             backup_dir = tempfile.mkdtemp(dir=parent_dir, prefix=".movie_meta_old_")

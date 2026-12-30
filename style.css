@@ -219,12 +219,6 @@ header p {
     opacity: 0.8;
 }
 
-.guess-card.is-hint {
-    color: var(--lb-blue);
-    background: rgba(64, 188, 244, 0.05);
-    border: 1px dashed rgba(64, 188, 244, 0.4);
-}
-
 .guess-card .guess-status {
     font-size: 1.2rem;
 }
@@ -458,17 +452,6 @@ header p {
 
 .review-author::before {
     content: '—';
-}
-
-.hint-btn {
-    background: var(--panel-bg);
-    color: var(--text-primary);
-    border: 1px solid var(--border-color);
-}
-
-.hint-btn:hover {
-    color: var(--text-highlight);
-    border-color: var(--text-primary);
 }
 
 .guess-area {
@@ -823,40 +806,6 @@ button:disabled {
     width: 100%;
     margin-top: 1rem;
     padding: 1rem;
-}
-
-.hint-display {
-    width: 100%;
-    padding: 1.2rem;
-    background: linear-gradient(135deg, rgba(64, 188, 244, 0.05), rgba(0, 224, 84, 0.05));
-    border: 1px solid rgba(255, 255, 255, 0.05);
-    border-radius: 12px;
-    display: flex;
-    justify-content: space-around;
-    align-items: center;
-    gap: 1.5rem;
-    text-align: center;
-    margin-top: 0.5rem;
-}
-
-.hint-item {
-    flex: 1;
-}
-
-.hint-label {
-    display: block;
-    font-size: 0.65rem;
-    text-transform: uppercase;
-    letter-spacing: 2px;
-    color: var(--text-primary);
-    margin-bottom: 0.4rem;
-    opacity: 0.7;
-}
-
-.hint-value {
-    font-size: 1.1rem;
-    font-weight: 700;
-    color: var(--lb-blue);
 }
 
 .load-error {

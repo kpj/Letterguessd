@@ -13,6 +13,33 @@
         'musical': 'music'
     };
 
+    const STANDARD_MOVIE_GENRES = new Set([
+        'action',
+        'adventure',
+        'animation',
+        'biography',
+        'comedy',
+        'crime',
+        'documentary',
+        'drama',
+        'family',
+        'fantasy',
+        'film-noir',
+        'history',
+        'horror',
+        'music',
+        'musical',
+        'mystery',
+        'romance',
+        'sci-fi',
+        'science fiction',
+        'sport',
+        'tv movie',
+        'thriller',
+        'war',
+        'western'
+    ]);
+
     // Game ID system — epoch = 2026-04-10, so ID 1 = April 11 2026
     const EPOCH = new Date(Date.UTC(2026, 3, 10)); // month is 0-indexed
     const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -91,8 +118,8 @@
             .map(g => g.trim().replace(/\s+/g, ' '))
             .filter(Boolean);
         if (clean.length === 0) return [];
-        const concise = clean.filter(g => g.length <= 25 && g.split(/\s+/).length <= 3);
-        return concise.length > 0 ? concise : clean;
+        const standard = clean.filter(g => STANDARD_MOVIE_GENRES.has(g.toLowerCase()));
+        return standard.length > 0 ? standard : clean;
     }
 
     function normalizePersonName(name) {
@@ -560,8 +587,6 @@
                 rows.push('🟩🟩🟩🟩🟩');
             } else if (h.type === 'skip') {
                 rows.push('⏭️⬛⬛⬛⬛');
-            } else if (h.type === 'hint') {
-                rows.push('🔍⬛⬛⬛⬛');
             } else if (h.type === 'wrong') {
                 const fb = h.feedback;
                 if (fb && fb.hasAny) {
@@ -625,7 +650,6 @@
         const helpModal = document.getElementById('help-modal');
         const closeHelpBtn = document.getElementById('close-help-btn');
         const closeModalX = document.querySelector('.close-modal');
-        const hintButton = document.getElementById('hint-button');
 
         let gameData = null;       // the selected movie object
         let currentReviewIndex = 0;
@@ -633,19 +657,21 @@
         let guessHistory = [];     // { type, title, feedback? }
         let isGameOver = false;
         let hasWon = false;
-        let hintRevealed = false;
         let activeGameId = null;   // the game ID currently being played
 
         // Autocomplete catalog state
         let catalogEntries = [];
         let catalogNormSet = new Set();
         let catalogShardCount = 0;
+        let catalogLoaded = false;
+        let catalogLoadPromise = null;
         const metaShardCache = new Map();
         let currentMatches = [];
         let activeSuggestionIndex = -1;
         let selectedCatalogEntry = null;
         let isSubmittingGuess = false;
         let targetEnrichedMeta = null;
+        let targetEnrichDone = false;
         let targetEnrichPromise = null;
         let autocompleteTimer = null;
         let rolloverShown = false;
@@ -784,8 +810,10 @@
         function enrichTargetMovieMeta() {
             const base = getBaseTargetMeta();
             targetEnrichedMeta = base;
+            targetEnrichDone = false;
             const match = findTargetCatalogMatch();
             if (!match) {
+                targetEnrichDone = true;
                 targetEnrichPromise = Promise.resolve(base);
                 return targetEnrichPromise;
             }
@@ -805,6 +833,7 @@
                     }
                 }
                 targetEnrichedMeta = base;
+                targetEnrichDone = true;
                 return base;
             });
             return targetEnrichPromise;
@@ -1011,7 +1040,7 @@
         }
 
         function loadTitleCatalog() {
-            fetch(TITLES_URL)
+            catalogLoadPromise = fetch(TITLES_URL)
                 .then(res => {
                     if (!res.ok) throw new Error(`HTTP ${res.status}`);
                     return res.json();
@@ -1031,7 +1060,11 @@
                 })
                 .catch(err => {
                     console.warn('Title catalog unavailable; autocomplete disabled:', err);
+                })
+                .finally(() => {
+                    catalogLoaded = true;
                 });
+            return catalogLoadPromise;
         }
 
         function searchMovieTitleEntries(rawQuery, maxResults = MAX_SUGGESTIONS) {
@@ -1331,137 +1364,91 @@
             const guess = guessInput.value.trim();
             if (!isSkip && !normalizeTitle(guess)) return; // ignore empty or punctuation-only submit
 
-            const matchedEntry = isSkip ? null : resolveCatalogGuess(guess, catalogEntries, selectedCatalogEntry);
-            const parsedInput = isSkip ? { year: null } : extractTrailingYear(guess);
-            const guessYear = matchedEntry && matchedEntry.year !== null ? matchedEntry.year : parsedInput.year;
-            const targetYear = parseYear(gameData.year);
-
-            guessesMade++;
+            const pickedEntry = isSkip ? null : selectedCatalogEntry;
             guessInput.value = '';
             selectedCatalogEntry = null;
 
-            const correct = !isSkip && isCorrectGuess(guess, gameData.title, { guessYear, targetYear });
-
-            if (correct) {
-                guessHistory.push({
-                    type: 'correct',
-                    title: matchedEntry ? matchedEntry.title : guess
-                });
-                updateGuessesDisplay();
-                endGame(true);
-                return;
-            }
-
-            const displayTitle = isSkip
-                ? 'Skipped'
-                : (matchedEntry
-                    ? (matchedEntry.hasDuplicateTitle && matchedEntry.year !== null
-                        ? `${matchedEntry.title} (${matchedEntry.year})`
-                        : matchedEntry.title)
-                    : guess);
-
-            if (isSkip || !matchedEntry) {
-                finishWrongOrSkipTurn(isSkip, displayTitle, null);
-                return;
-            }
-
-            const needsPeopleFetch = matchedEntry.directors === null && matchedEntry.cast === null && Boolean(matchedEntry.id && catalogShardCount > 0);
-            if (!needsPeopleFetch && targetEnrichedMeta) {
-                const guessMeta = {
-                    title: matchedEntry.title,
-                    year: matchedEntry.year,
-                    runtime: matchedEntry.runtime,
-                    genres: matchedEntry.genres,
-                    directors: matchedEntry.directors || [],
-                    cast: matchedEntry.cast || []
-                };
-                const feedback = compareMovieAttributes(guessMeta, targetEnrichedMeta);
-                finishWrongOrSkipTurn(false, displayTitle, feedback);
-                return;
-            }
-
             isSubmittingGuess = true;
+            let displayTitle = isSkip ? 'Skipped' : guess;
             let feedback = null;
+            let resolvedCorrect = false;
             try {
-                const [targetMeta, people] = await Promise.all([
-                    targetEnrichPromise || Promise.resolve(getBaseTargetMeta()),
-                    needsPeopleFetch
-                        ? fetchMoviePeopleMeta(matchedEntry.id)
-                        : Promise.resolve({ directors: matchedEntry.directors || [], cast: matchedEntry.cast || [] })
-                ]);
-                const guessMeta = {
-                    title: matchedEntry.title,
-                    year: matchedEntry.year,
-                    runtime: matchedEntry.runtime,
-                    genres: matchedEntry.genres,
-                    directors: (people && people.directors) || [],
-                    cast: (people && people.cast) || []
-                };
-                feedback = compareMovieAttributes(guessMeta, targetMeta);
+                if (!isSkip && !catalogLoaded && catalogLoadPromise) {
+                    await catalogLoadPromise;
+                    if (isGameOver) return;
+                }
+
+                const matchedEntry = isSkip ? null : resolveCatalogGuess(guess, catalogEntries, pickedEntry);
+                const parsedInput = isSkip ? { year: null } : extractTrailingYear(guess);
+                const hasExplicitSelection = Boolean(
+                    pickedEntry &&
+                    (guess === pickedEntry.title ||
+                        (pickedEntry.year !== null && guess === `${pickedEntry.title} (${pickedEntry.year})`))
+                );
+                const explicitGuessYear = hasExplicitSelection ? pickedEntry.year : parsedInput.year;
+                const targetYear = parseYear(gameData.year);
+
+                guessesMade++;
+                resolvedCorrect = !isSkip && isCorrectGuess(guess, gameData.title, {
+                    guessYear: explicitGuessYear,
+                    targetYear
+                });
+
+                if (resolvedCorrect) {
+                    guessHistory.push({
+                        type: 'correct',
+                        title: matchedEntry ? matchedEntry.title : guess
+                    });
+                    updateGuessesDisplay();
+                    endGame(true);
+                    return;
+                }
+
+                displayTitle = isSkip
+                    ? 'Skipped'
+                    : (matchedEntry
+                        ? (matchedEntry.hasDuplicateTitle && matchedEntry.year !== null
+                            ? `${matchedEntry.title} (${matchedEntry.year})`
+                            : matchedEntry.title)
+                        : guess);
+
+                if (!isSkip && matchedEntry) {
+                    const needsPeopleFetch = matchedEntry.directors === null
+                        && matchedEntry.cast === null
+                        && Boolean(matchedEntry.id && catalogShardCount > 0);
+                    if (!needsPeopleFetch && targetEnrichDone && targetEnrichedMeta) {
+                        const guessMeta = {
+                            title: matchedEntry.title,
+                            year: matchedEntry.year,
+                            runtime: matchedEntry.runtime,
+                            genres: matchedEntry.genres,
+                            directors: matchedEntry.directors || [],
+                            cast: matchedEntry.cast || []
+                        };
+                        feedback = compareMovieAttributes(guessMeta, targetEnrichedMeta);
+                    } else {
+                        const [targetMeta, people] = await Promise.all([
+                            targetEnrichPromise || Promise.resolve(getBaseTargetMeta()),
+                            needsPeopleFetch
+                                ? fetchMoviePeopleMeta(matchedEntry.id)
+                                : Promise.resolve({ directors: matchedEntry.directors || [], cast: matchedEntry.cast || [] })
+                        ]);
+                        const guessMeta = {
+                            title: matchedEntry.title,
+                            year: matchedEntry.year,
+                            runtime: matchedEntry.runtime,
+                            genres: matchedEntry.genres,
+                            directors: (people && people.directors) || [],
+                            cast: (people && people.cast) || []
+                        };
+                        feedback = compareMovieAttributes(guessMeta, targetMeta);
+                    }
+                }
             } finally {
                 isSubmittingGuess = false;
             }
 
-            finishWrongOrSkipTurn(false, displayTitle, feedback);
-        }
-
-        function createHintItem(labelText, valueText) {
-            const item = document.createElement('div');
-            item.className = 'hint-item';
-
-            const label = document.createElement('span');
-            label.className = 'hint-label';
-            label.textContent = labelText;
-
-            const value = document.createElement('span');
-            value.className = 'hint-value';
-            value.textContent = String(valueText);
-
-            item.appendChild(label);
-            item.appendChild(value);
-            return item;
-        }
-
-        function handleHint() {
-            if (isGameOver || !gameData || hintRevealed || guessesMade >= MAX_GUESSES - 1) return;
-
-            guessesMade++;
-            hintRevealed = true;
-            updateGuessesDisplay();
-
-            guessHistory.push({
-                type: 'hint',
-                title: 'Extra Hint'
-            });
-
-            const genres = (gameData.genres || []).slice(0, 3).join(', ') || 'N/A';
-            const year = gameData.year || 'N/A';
-
-            // 1. Action Card (Small pill)
-            const statusCard = document.createElement('div');
-            statusCard.className = 'guess-card is-hint';
-            const statusIcon = document.createElement('span');
-            statusIcon.className = 'guess-status';
-            statusIcon.textContent = '💡';
-            const statusLabel = document.createElement('span');
-            statusLabel.textContent = 'Extra Hint';
-            statusCard.appendChild(statusIcon);
-            statusCard.appendChild(statusLabel);
-            reviewsContainer.appendChild(statusCard);
-
-            // 2. Content Card (Main boxed layout)
-            const contentCard = document.createElement('div');
-            contentCard.className = 'review-card hint-card';
-            const hintDisplay = document.createElement('div');
-            hintDisplay.className = 'hint-display';
-            hintDisplay.appendChild(createHintItem('Release Year', year));
-            hintDisplay.appendChild(createHintItem('Genres', genres));
-            contentCard.appendChild(hintDisplay);
-            reviewsContainer.appendChild(contentCard);
-
-            hintButton.classList.add('hidden'); // Only one hint allowed
-
-            scrollToBottom(contentCard);
+            finishWrongOrSkipTurn(isSkip, displayTitle, feedback);
         }
 
         function updateActionControls() {
@@ -1474,10 +1461,6 @@
                 skipButton.title = onLastGuess
                     ? 'Final guess — submit a movie title'
                     : (noMoreReviews ? 'No more reviews left — submit a movie title' : '');
-            }
-            if (hintButton) {
-                hintButton.disabled = onLastGuess || hintRevealed || isGameOver;
-                hintButton.title = onLastGuess ? 'Final guess — submit a movie title' : '';
             }
 
             if (guessPrompt && guessInput) {
@@ -1613,11 +1596,6 @@
         skipButton.addEventListener('click', e => {
             e.preventDefault();
             handleGuess(true);
-        });
-
-        hintButton.addEventListener('click', e => {
-            e.preventDefault();
-            handleHint();
         });
 
         shareButton.addEventListener('click', async () => {
