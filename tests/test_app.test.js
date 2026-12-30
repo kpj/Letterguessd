@@ -7,6 +7,9 @@ const {
     SHARE_GRID_HEADER,
     getGameId,
     shardIndexForId,
+    parseYear,
+    parseRuntime,
+    extractTrailingYear,
     normalizeTitle,
     normalizeGenreKey,
     filterComparableGenres,
@@ -419,4 +422,105 @@ test('getGameId handles epoch, day 1, year boundary, and leap day', () => {
     assert.equal(getGameId(new Date(2027, 0, 1)) - getGameId(new Date(2026, 11, 31)), 1);
     assert.equal(getGameId(new Date(2028, 1, 29)) - getGameId(new Date(2028, 1, 28)), 1);
     assert.equal(getGameId(new Date(2028, 2, 1)) - getGameId(new Date(2028, 1, 29)), 1);
+});
+
+test('parseYear, parseRuntime, and extractTrailingYear boundaries', () => {
+    assert.equal(parseYear(2010), 2010);
+    assert.equal(parseYear('1850'), 1850);
+    assert.equal(parseYear('2100'), 2100);
+    assert.equal(parseYear(1849), null);
+    assert.equal(parseYear(2101), null);
+    assert.equal(parseYear('1849'), null);
+    assert.equal(parseYear(2010.5), null);
+    assert.equal(parseYear(true), null);
+    assert.equal(parseYear(null), null);
+    assert.equal(parseYear('201'), null);
+    assert.equal(parseYear('abcd'), null);
+
+    assert.equal(parseRuntime(148), 148);
+    assert.equal(parseRuntime('148'), 148);
+    assert.equal(parseRuntime(' 90 '), 90);
+    assert.equal(parseRuntime(0), null);
+    assert.equal(parseRuntime(-10), null);
+    assert.equal(parseRuntime('0'), null);
+    assert.equal(parseRuntime('abc'), null);
+    assert.equal(parseRuntime(12.5), null);
+    assert.equal(parseRuntime(true), null);
+    assert.equal(parseRuntime(null), null);
+
+    assert.deepEqual(extractTrailingYear('Dune (1984)'), { title: 'Dune', year: 1984 });
+    assert.deepEqual(extractTrailingYear('Movie (1234)'), { title: 'Movie (1234)', year: null });
+    assert.deepEqual(extractTrailingYear('Plain'), { title: 'Plain', year: null });
+    assert.deepEqual(extractTrailingYear(''), { title: '', year: null });
+    assert.deepEqual(extractTrailingYear(null), { title: '', year: null });
+});
+
+test('resolveCatalogGuess fuzzy+year, ambiguity, edited selectedEntry, and year-in-title search', () => {
+    const { entries } = buildCatalogEntries([
+        { id: 'tt1160419', title: 'Dune', year: 2021, runtime: 155, genres: ['Science Fiction'] },
+        { id: 'tt0087182', title: 'Dune', year: 1984, runtime: 137, genres: ['Science Fiction'] },
+        { id: 'tt0087182-dup', title: 'Dune', year: 1984, runtime: 137, genres: ['Science Fiction'] },
+        { id: 'tt1375666', title: 'Inception', year: 2010, runtime: 148, genres: ['Action', 'Sci-Fi'] },
+        { id: 'tt0126029', title: 'Shrek', year: 2001, runtime: 90, genres: ['Animation'] },
+        { id: 'tt0000999', title: 'Shrew', year: 2001, runtime: 95, genres: ['Drama'] },
+        { id: 'tt1856101', title: 'Blade Runner 2049', year: 2017, runtime: 164, genres: ['Science Fiction'] },
+    ]);
+
+    // Identical (title, year) duplicate is deduped while distinct remake years remain
+    assert.equal(entries.filter(e => e.title === 'Dune').length, 2);
+
+    // Fuzzy match with trailing year hint
+    assert.equal(resolveCatalogGuess('Incepton (2009)', entries).id, 'tt1375666');
+    assert.equal(resolveCatalogGuess('Incepton (1995)', entries), null);
+
+    // Ambiguous multiple fuzzy matches return null
+    assert.equal(resolveCatalogGuess('Shred', entries), null);
+
+    // Edited rawGuess ignores stale selectedEntry
+    const dune1984 = entries.find(e => e.id === 'tt0087182');
+    assert.equal(resolveCatalogGuess('Inception', entries, dune1984).id, 'tt1375666');
+
+    // Trailing-year search falls back to full title match when no film matches that release year
+    const brHits = searchCatalogEntries(entries, 'Blade Runner 2049', 5);
+    assert.equal(brHits.length, 1);
+    assert.equal(brHits[0].id, 'tt1856101');
+});
+
+test('compareMovieAttributes aliases, diacritics, exact zero-diff runtime, and boundary tolerances', () => {
+    const target = {
+        title: 'Target',
+        year: 2010,
+        runtime: 148,
+        genres: ['Music'],
+        directors: ['Alfonso Cuarón'],
+        cast: ['Robert Downey Jr.', 'Timothée Chalamet', 'Tom Hardy'],
+    };
+
+    // Alias Musical <-> Music, diacritic/punctuation-insensitive people, 0-diff runtime, multiple shared cast
+    const match = compareMovieAttributes(
+        {
+            year: 2015,
+            runtime: 148,
+            genres: ['Musical'],
+            directors: ['Alfonso Cuaron'],
+            cast: ['Robert Downey Jr', 'Timothee Chalamet', 'robert downey jr.'],
+        },
+        target,
+    );
+    assert.deepEqual(match.year, { status: 'close', value: 2015, direction: 'lower' });
+    assert.equal(match.genres.status, 'exact');
+    assert.deepEqual(match.runtime, { status: 'exact', value: 148, direction: null });
+    assert.equal(match.director.status, 'exact');
+    assert.deepEqual(match.cast, {
+        status: 'exact',
+        shared: ['Robert Downey Jr', 'Timothee Chalamet'],
+    });
+
+    // Boundary tolerances: year ±6 miss; runtime ±10 exact, ±11 close, ±25 close, ±26 miss
+    assert.equal(compareMovieAttributes({ year: 2004 }, target).year.status, 'miss');
+    assert.equal(compareMovieAttributes({ year: 2005 }, target).year.status, 'close');
+    assert.equal(compareMovieAttributes({ runtime: 138 }, target).runtime.status, 'exact');
+    assert.equal(compareMovieAttributes({ runtime: 137 }, target).runtime.status, 'close');
+    assert.equal(compareMovieAttributes({ runtime: 123 }, target).runtime.status, 'close');
+    assert.equal(compareMovieAttributes({ runtime: 122 }, target).runtime.status, 'miss');
 });

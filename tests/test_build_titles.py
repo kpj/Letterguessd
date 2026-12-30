@@ -1,13 +1,18 @@
 import gzip
+import io
 import json
+import os
 import stat
 import subprocess
+import sys
 
 import pytest
 
 from build_titles import (
     DEFAULT_SHARD_COUNT,
     _fetch_imdb_catalog_with_retry,
+    _normalize_genres,
+    _normalize_people,
     _write_json_atomic,
     _write_meta_shards_atomic,
     build_titles_catalog,
@@ -18,8 +23,11 @@ from build_titles import (
     load_imdb_directors,
     load_imdb_names,
     load_votes,
+    main,
     merge_catalog_movies,
     normalize_genre_name,
+    parse_runtime,
+    parse_year,
     shard_index_for_id,
 )
 
@@ -81,6 +89,31 @@ def test_normalize_genre_name():
     assert normalize_genre_name("  Drama ") == "Drama"
     assert normalize_genre_name(r"\N") == ""
     assert normalize_genre_name("") == ""
+    assert normalize_genre_name(123) == ""
+
+    assert _normalize_genres("Action, , \\N, Sci-Fi, action") == [
+        "Action",
+        "Science Fiction",
+    ]
+    assert _normalize_people(
+        ["  ", r"\N", 42, "Chris Nolan", "chris nolan", "Denis Villeneuve"], limit=1
+    ) == ["Chris Nolan"]
+
+    assert parse_year(1850) == 1850
+    assert parse_year(2100) == 2100
+    assert parse_year(1849) is None
+    assert parse_year(2101) is None
+    assert parse_year("abc") is None
+    assert parse_year(True) is None
+    assert parse_year(None) is None
+
+    assert parse_runtime(1) == 1
+    assert parse_runtime("120") == 120
+    assert parse_runtime(0) is None
+    assert parse_runtime(-5) is None
+    assert parse_runtime("abc") is None
+    assert parse_runtime(True) is None
+    assert parse_runtime(None) is None
 
 
 def test_extract_imdb_movies_preserves_remakes_and_normalizes_genres(tmp_path):
@@ -626,6 +659,8 @@ def test_tsv_streamers_handle_reordered_id_columns(tmp_path):
         basics,
         [
             "titleType\ttconst\tprimaryTitle\tisAdult\tstartYear",
+            "short\ttt0000001",
+            "movie\ttt9999999\tIgnored Film\t0\t2015",
             "movie\ttt0000001\tReordered Film\t0\t2015",
         ],
     )
@@ -662,3 +697,332 @@ def test_tsv_streamers_handle_reordered_id_columns(tmp_path):
         "nm0000001": "Dir One",
         "nm0000002": "Act Two",
     }
+
+
+def test_remote_tsv_streaming_and_people_edge_cases(mocker, tmp_path):
+    gz_payload = gzip.compress(b"tconst\tnumVotes\ntt0000001\t900\n")
+
+    class FakeResponse:
+        def __init__(self, body: bytes):
+            self.raw = io.BytesIO(body)
+            self.checked = False
+
+        def raise_for_status(self):
+            self.checked = True
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    fake_resp = FakeResponse(gz_payload)
+    mock_get = mocker.patch("build_titles.requests.get", return_value=fake_resp)
+    votes = load_votes("https://example.com/ratings.tsv.gz", min_votes=500)
+    assert votes == {"tt0000001": 900}
+    assert fake_resp.checked is True
+    mock_get.assert_called_once()
+
+    assert load_imdb_directors("unused.tsv.gz", set()) == {}
+    assert load_imdb_cast("unused.tsv.gz", set()) == {}
+    assert load_imdb_names("unused.tsv.gz", set()) == {}
+
+    crew = tmp_path / "crew_edge.tsv.gz"
+    _write_tsv_gz(
+        crew,
+        [
+            "tconst\tdirectors",
+            "tt0000001\t\\N",
+            "tt0000002\t\\N, ,nm1,nm1,nm2,nm3",
+        ],
+    )
+    assert load_imdb_directors(
+        str(crew), {"tt0000001", "tt0000002"}, max_directors=2
+    ) == {"tt0000002": ["nm1", "nm2"]}
+
+    principals = tmp_path / "principals_edge.tsv.gz"
+    _write_tsv_gz(
+        principals,
+        [
+            "tconst\tordering\tnconst\tcategory",
+            "tt0000002\t\\N\tnm9\tactor",
+            "tt0000002\t2\t\\N\tactor",
+            "tt0000002\t1\tnm1\tactor",
+            "tt0000002\t3\tnm1\tactress",
+        ],
+    )
+    assert load_imdb_cast(str(principals), {"tt0000002"}) == {
+        "tt0000002": ["nm1", "nm9"]
+    }
+
+
+def test_merge_catalog_movies_near_year_and_edge_cases(tmp_path):
+    movie_data = tmp_path / "movie_data.json"
+    movie_data.write_text(
+        json.dumps(
+            {
+                "movies": {
+                    "bad_day": "not-a-list",
+                    "monday": [{"title": "Valid Entry", "year": 2024}],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    extracted = extract_game_movies(str(movie_data), None)
+    assert [m["title"] for m in extracted] == ["Valid Entry"]
+
+    primary = [
+        "not-a-dict",
+        {"id": "tt000", "title": "   ", "year": 2020},
+        {"id": "tt100", "title": "Festival Film", "year": 2010, "runtime": None},
+        {"id": "tt100", "title": "Festival Film Dup ID", "year": 2011},
+        {"id": "tt200", "title": "Twin Film", "year": 2019, "runtime": 100},
+        {"id": "tt201", "title": "Twin Film", "year": 2021, "runtime": 110},
+    ]
+    game_movies = [
+        {
+            "imdb_id": None,
+            "slug": None,
+            "title": "Festival Film",
+            "year": 2009,
+            "runtime": 124,
+            "genres": [],
+            "directors": [],
+            "cast": [],
+        },
+        {
+            "imdb_id": None,
+            "slug": None,
+            "title": "Twin Film",
+            "year": 2020,
+            "runtime": 105,
+            "genres": [],
+            "directors": [],
+            "cast": [],
+        },
+        {
+            "imdb_id": "tt9990001",
+            "slug": "with-imdb",
+            "title": "With IMDb",
+            "year": 2023,
+            "runtime": 95,
+            "genres": ["Drama"],
+            "directors": [],
+            "cast": [],
+        },
+        {
+            "imdb_id": None,
+            "slug": None,
+            "title": "No Slug Two",
+            "year": 2024,
+            "runtime": 90,
+            "genres": [],
+            "directors": [],
+            "cast": [],
+        },
+    ]
+    merged = merge_catalog_movies(primary, game_movies)
+    assert [m["id"] for m in merged] == [
+        "tt100",
+        "tt200",
+        "tt201",
+        "game:0",
+        "tt9990001",
+        "game:1",
+    ]
+    assert merged[0]["runtime"] == 124
+    assert merged[1]["runtime"] == 100
+    assert merged[2]["runtime"] == 110
+
+
+def test_load_existing_catalog_corrupt_and_malformed_inputs(tmp_path):
+    bad_catalog = tmp_path / "bad.json"
+    bad_catalog.write_text("{not-json", encoding="utf-8")
+    assert load_existing_catalog(str(bad_catalog)) == []
+
+    catalog = tmp_path / "v2.json"
+    meta_dir = tmp_path / "meta"
+    meta_dir.mkdir()
+    catalog.write_text(
+        json.dumps(
+            {
+                "v": 2,
+                "shards": 3,
+                "genres": ["Drama"],
+                "movies": [
+                    "bad",
+                    ["only_id"],
+                    ["", "No ID"],
+                    ["tt1", "   "],
+                    ["tt0000001", "Valid One", 2020, 100, [0]],
+                    ["tt0000002", "Valid Two", 2021, 105, [0]],
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    shard_bad = shard_index_for_id("tt0000001", 3)
+    shard_malformed = shard_index_for_id("tt0000002", 3)
+    if shard_bad == shard_malformed:
+        # Pick an ID guaranteed to land in a different shard
+        other_id = next(
+            f"tt00000{i}"
+            for i in range(10, 50)
+            if shard_index_for_id(f"tt00000{i}", 3) != shard_bad
+        )
+        catalog_data = json.loads(catalog.read_text(encoding="utf-8"))
+        catalog_data["movies"][-1][0] = other_id
+        catalog.write_text(json.dumps(catalog_data), encoding="utf-8")
+        shard_malformed = shard_index_for_id(other_id, 3)
+    else:
+        other_id = "tt0000002"
+
+    (meta_dir / f"{shard_bad:02x}.json").write_text("{corrupt", encoding="utf-8")
+    (meta_dir / f"{shard_malformed:02x}.json").write_text(
+        json.dumps({"p": ["Dir"], "m": {other_id: [0]}}), encoding="utf-8"
+    )
+    loaded = load_existing_catalog(str(catalog), meta_dir=str(meta_dir))
+    assert [m["id"] for m in loaded] == ["tt0000001", other_id]
+    assert loaded[0]["directors"] == []
+    assert loaded[1]["directors"] == []
+
+
+def test_atomic_writers_cleanup_and_rollback_on_failure(mocker, tmp_path):
+    target_json = tmp_path / "catalog.json"
+    _write_json_atomic(str(target_json), {"version": 1})
+
+    mocker.patch("build_titles.os.replace", side_effect=OSError("disk full"))
+    with pytest.raises(OSError, match="disk full"):
+        _write_json_atomic(str(target_json), {"version": 2})
+    assert json.loads(target_json.read_text(encoding="utf-8")) == {"version": 1}
+    assert list(tmp_path.glob("*.tmp")) == []
+
+    mocker.stopall()
+
+    meta_dir = tmp_path / "movie_meta"
+    initial_movies = [
+        {
+            "id": "tt0000001",
+            "title": "Movie A",
+            "year": 2020,
+            "runtime": 100,
+            "genres": ["Drama"],
+            "directors": ["Original Dir"],
+            "cast": [],
+        }
+    ]
+    _write_meta_shards_atomic(str(meta_dir), initial_movies, shard_count=1)
+
+    real_replace = os.replace
+    calls = {"count": 0}
+
+    def flaky_replace(src, dst):
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise OSError("swap failed")
+        return real_replace(src, dst)
+
+    mocker.patch("build_titles.os.replace", side_effect=flaky_replace)
+    updated_movies = [{**initial_movies[0], "directors": ["New Dir"]}]
+    with pytest.raises(OSError, match="swap failed"):
+        _write_meta_shards_atomic(str(meta_dir), updated_movies, shard_count=1)
+
+    saved_shard = json.loads((meta_dir / "00.json").read_text(encoding="utf-8"))
+    assert saved_shard["p"] == ["Original Dir"]
+    assert list(tmp_path.glob(".movie_meta_*")) == []
+
+
+def test_cli_main_default_and_no_people(monkeypatch, tmp_path):
+    ratings = tmp_path / "ratings.tsv.gz"
+    basics = tmp_path / "basics.tsv.gz"
+    crew = tmp_path / "crew.tsv.gz"
+    principals = tmp_path / "principals.tsv.gz"
+    names = tmp_path / "names.tsv.gz"
+    output = tmp_path / "movie_titles.json"
+    meta_dir = tmp_path / "movie_meta"
+    missing_data = tmp_path / "missing_movie_data.json"
+    missing_history = tmp_path / "missing_history.json"
+
+    _write_tsv_gz(ratings, ["tconst\tnumVotes", "tt0000001\t2000"])
+    _write_tsv_gz(
+        basics,
+        [
+            "tconst\ttitleType\tprimaryTitle\tisAdult\tstartYear\truntimeMinutes\tgenres",
+            "tt0000001\tmovie\tCLI Film\t0\t2022\t110\tDrama",
+        ],
+    )
+    _write_tsv_gz(crew, ["tconst\tdirectors", "tt0000001\tnm0000001"])
+    _write_tsv_gz(
+        principals,
+        ["tconst\tordering\tnconst\tcategory", "tt0000001\t1\tnm0000002\tactor"],
+    )
+    _write_tsv_gz(
+        names,
+        [
+            "nconst\tprimaryName",
+            "nm0000001\tCLI Director",
+            "nm0000002\tCLI Actor",
+        ],
+    )
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "build_titles.py",
+            "--output",
+            str(output),
+            "--meta-dir",
+            str(meta_dir),
+            "--shards",
+            "2",
+            "--movie-data",
+            str(missing_data),
+            "--history",
+            str(missing_history),
+            "--basics-file",
+            str(basics),
+            "--ratings-file",
+            str(ratings),
+            "--crew-file",
+            str(crew),
+            "--principals-file",
+            str(principals),
+            "--names-file",
+            str(names),
+        ],
+    )
+    main()
+    saved = json.loads(output.read_text(encoding="utf-8"))
+    assert saved["shards"] == 2
+    loaded = load_existing_catalog(str(output), meta_dir=str(meta_dir))
+    assert loaded[0]["directors"] == ["CLI Director"]
+    assert loaded[0]["cast"] == ["CLI Actor"]
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "build_titles.py",
+            "--output",
+            str(output),
+            "--meta-dir",
+            str(meta_dir),
+            "--shards",
+            "2",
+            "--movie-data",
+            str(missing_data),
+            "--history",
+            str(missing_history),
+            "--basics-file",
+            str(basics),
+            "--ratings-file",
+            str(ratings),
+            "--no-people",
+        ],
+    )
+    main()
+    saved_no_people = json.loads(output.read_text(encoding="utf-8"))
+    assert saved_no_people["shards"] == 0
+    assert not meta_dir.exists()

@@ -948,11 +948,20 @@ def test_provide_movie_data_enriches_runtime_imdb_id_and_top_10_cast(mocker):
     assert len(mock_curator.curate_reviews.call_args.kwargs["cast"]) == 5
 
     # Invalid runtime/imdb_id values fall back to None
-    m.runtime = True
-    m.imdb_id = "invalid-id"
-    data_invalid = provider.provide_movie_data("inception", curator=None)
-    assert data_invalid["runtime"] is None
-    assert data_invalid["imdb_id"] is None
+    for bad_runtime, bad_imdb_id in [
+        (True, "invalid-id"),
+        (0, "   "),
+        (-5, ""),
+        ("148", "tt1375666"),
+    ]:
+        m.runtime = bad_runtime
+        m.imdb_id = bad_imdb_id
+        data_invalid = provider.provide_movie_data("inception", curator=None)
+        assert data_invalid["runtime"] is None
+        if bad_imdb_id.strip().startswith("tt"):
+            assert data_invalid["imdb_id"] == bad_imdb_id.strip()
+        else:
+            assert data_invalid["imdb_id"] is None
 
 
 def test_access_denied_propagates(mocker):

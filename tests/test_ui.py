@@ -506,22 +506,48 @@ def test_bare_title_remake_win_vs_explicit_mismatch(page: Page, dev_server):
 
 
 def test_slow_catalog_load_waits_for_feedback(page: Page, dev_server):
-    import time
-
-    def delayed_catalog(route):
-        time.sleep(0.35)
-        route.continue_()
-
-    page.route("**/movie_titles.json", delayed_catalog)
+    page.add_init_script(
+        """
+        window.__catalogGate = new Promise((resolve) => {
+            window.__releaseCatalog = resolve;
+        });
+        const origFetch = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            if (url.includes('movie_titles.json')) {
+                return window.__catalogGate.then(() => origFetch(input, init));
+            }
+            return origFetch(input, init);
+        };
+        """
+    )
     page.goto(dev_server)
     expect(page.locator(".review-text").first).to_have_text("A dream within a dream.")
 
-    # Submit immediately before delayed movie_titles.json finishes
+    # Submit immediately while movie_titles.json is still pending
     page.fill("#guess-input", "The Dark Knight")
     page.click("#guess-button")
 
+    expect(page.locator("#guess-button")).to_be_disabled()
+    expect(page.locator("#skip-button")).to_be_disabled()
+    expect(page.locator(".guess-card")).to_have_count(0)
+
+    # Attempt a concurrent submission while isSubmittingGuess is locked — must be ignored
+    page.evaluate(
+        """
+        document.getElementById('guess-input').value = 'Interstellar';
+        document.getElementById('guess-form').dispatchEvent(
+            new Event('submit', { bubbles: true, cancelable: true })
+        );
+        """
+    )
+
+    page.evaluate("window.__releaseCatalog()")
+
+    expect(page.locator(".guess-card")).to_have_count(1)
     card = page.locator(".guess-card.is-wrong.has-feedback").first
     expect(card).to_be_visible()
+    expect(card.locator(".guess-title")).to_have_text("The Dark Knight")
     expect(card.locator('.feedback-pill[data-attr="year"]')).to_contain_text("2008")
     expect(card.locator('.feedback-pill[data-attr="runtime"]')).to_contain_text("152m")
     expect(card.locator('.feedback-pill[data-attr="director"]')).to_contain_text(
@@ -529,6 +555,23 @@ def test_slow_catalog_load_waits_for_feedback(page: Page, dev_server):
     )
     expect(card.locator('.feedback-pill[data-attr="cast"]')).to_contain_text(
         "Cillian Murphy"
+    )
+    expect(page.locator("#guesses-remaining .highlight")).to_have_text("9")
+    expect(page.locator("#guess-button")).to_be_enabled()
+
+    # Reload with a fresh pending catalog gate and verify late autocomplete hydration
+    page.goto(dev_server)
+    expect(page.locator(".review-text").first).to_have_text("A dream within a dream.")
+    guess_input = page.locator("#guess-input")
+    guess_input.focus()
+    guess_input.fill("Inc")
+    page.wait_for_timeout(120)
+    expect(page.locator("#autocomplete-list")).to_be_hidden()
+
+    page.evaluate("window.__releaseCatalog()")
+    expect(page.locator("#autocomplete-list")).to_be_visible()
+    expect(page.locator("#autocomplete-list .autocomplete-title")).to_have_text(
+        ["Inception", "Incendies"]
     )
 
 
@@ -640,6 +683,56 @@ def test_trailing_year_no_spoiler_festival_click_and_year_title_highlight(
     page.goto(dev_server)
     page.fill("#guess-input", "Inc")
     page.locator(".autocomplete-item", has_text="Inception").click()
+    page.click("#guess-button")
+    expect(page.locator("#end-screen")).to_be_visible()
+    expect(page.locator("#end-title")).to_have_text("Excellent!")
+
+    # 4. Festival-gap scenario WITHOUT imdb_id appends Inception (2013) alongside Inception (2010)
+    festival_no_imdb = {
+        "movies": {
+            today_name: [
+                {
+                    "id": today_id,
+                    "date": date.today().isoformat(),
+                    "title": "Inception",
+                    "year": 2013,
+                    "genres": ["Action"],
+                    "link": "https://letterboxd.com/film/inception/",
+                    "poster": "",
+                    "reviews": [
+                        {"text": "Festival release gap no imdb.", "author": "Anon"}
+                    ],
+                }
+            ]
+        }
+    }
+    page.unroute("**/movie_data.json")
+    page.route(
+        "**/movie_data.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(festival_no_imdb),
+        ),
+    )
+    page.goto(dev_server)
+    expect(page.locator(".review-text").first).to_have_text(
+        "Festival release gap no imdb."
+    )
+    page.fill("#guess-input", "Inception")
+    autocomplete = page.locator("#autocomplete-list")
+    expect(autocomplete).to_be_visible()
+    expect(autocomplete.locator(".autocomplete-year")).to_have_text(["2010", "2013"])
+
+    autocomplete.locator(".autocomplete-item", has_text="2010").click()
+    page.click("#guess-button")
+    expect(page.locator("#end-screen")).to_be_hidden()
+    card = page.locator(".guess-card.is-wrong.has-feedback").first
+    expect(card.locator('.feedback-pill[data-attr="year"]')).to_contain_text("2010")
+    expect(card.locator('.feedback-pill[data-attr="year"]')).to_contain_text("↑ Newer")
+
+    page.fill("#guess-input", "Inception")
+    autocomplete.locator(".autocomplete-item", has_text="2013").click()
     page.click("#guess-button")
     expect(page.locator("#end-screen")).to_be_visible()
     expect(page.locator("#end-title")).to_have_text("Excellent!")
@@ -778,8 +871,29 @@ def test_xss_escaped_in_catalog_and_feedback_cards(page: Page, dev_server):
 
 
 def test_loss_and_last_guess_disabled_buttons(page: Page, dev_server):
+    page.add_init_script(
+        """
+        window.__copied = null;
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: {
+                writeText: (text) => {
+                    window.__copied = text;
+                    return Promise.resolve();
+                }
+            }
+        });
+        """
+    )
     page.goto(dev_server)
-    for _ in range(9):
+    today_id = (date.today() - date(2026, 4, 10)).days
+
+    page.fill("#guess-input", "The Dark Knight")
+    page.locator(".autocomplete-item", has_text="The Dark Knight").click()
+    page.click("#guess-button")
+    expect(page.locator(".guess-card.is-wrong.has-feedback")).to_be_visible()
+
+    for _ in range(8):
         page.fill("#guess-input", "Wrong Movie")
         page.click("#guess-button")
 
@@ -795,6 +909,21 @@ def test_loss_and_last_guess_disabled_buttons(page: Page, dev_server):
     page.click("#guess-button")
     expect(page.locator("#end-screen")).to_be_visible()
     expect(page.locator("#end-title")).to_have_text("Game Over")
+
+    expected_grid = "\n".join(
+        [
+            SHARE_HEADER,
+            "🟨🟨🟩🟩🟩",
+            *(["⬛⬛⬛⬛⬛"] * 9),
+        ]
+    )
+    expect(page.locator("#share-preview")).to_have_text(expected_grid)
+    page.click("#share-button")
+    expect(page.locator("#share-toast")).to_be_visible()
+    assert (
+        page.evaluate("window.__copied")
+        == f"Letterguessd #{today_id}: X/10\n{expected_grid}\n{dev_server}/?id={today_id}"
+    )
 
 
 def test_invalid_and_missing_game_ids(page: Page, dev_server):
@@ -1269,3 +1398,267 @@ def test_end_to_end_scraper_catalog_to_browser_pipeline(mocker, tmp_path, page: 
         httpd.shutdown()
         httpd.server_close()
         thread.join()
+
+
+def test_feedback_exact_no_arrows_longer_partial_director_and_overflow_badges(
+    page: Page, dev_server
+):
+    today_name = date.today().strftime("%A").lower()
+    today_id = (date.today() - date(2026, 4, 10)).days
+    target_payload = {
+        "movies": {
+            today_name: [
+                {
+                    "id": today_id,
+                    "date": date.today().isoformat(),
+                    "title": "Target Epic",
+                    "year": 2010,
+                    "runtime": 150,
+                    "genres": ["Action", "Drama"],
+                    "directors": ["Dir A", "Dir B", "Dir C"],
+                    "cast": ["Star 1", "Star 2", "Star 3", "Star 4"],
+                    "link": "https://letterboxd.com/film/target-epic/",
+                    "poster": "",
+                    "reviews": [
+                        {"text": "Ensemble clue.", "author": "Anon"},
+                        {"text": "Second clue.", "author": "Anon"},
+                        {"text": "Third clue.", "author": "Anon"},
+                    ],
+                }
+            ]
+        }
+    }
+    catalog_movies = [
+        {
+            "id": "tt9000001",
+            "title": "Exact Overflow Guess",
+            "year": 2010,
+            "runtime": 150,
+            "genres": ["Action", "Drama"],
+            "directors": ["Dir A", "Dir B", "Dir C"],
+            "cast": ["Star 1", "Star 2", "Star 3", "Star 4"],
+        },
+        {
+            "id": "tt9000002",
+            "title": "Shorter Partial Guess",
+            "year": 2000,
+            "runtime": 110,
+            "genres": ["Action"],
+            "directors": ["Dir A", "Other Dir"],
+            "cast": ["Star 4"],
+        },
+    ]
+    catalog_payload = _serialize_v2_catalog(catalog_movies, shard_count=1)
+    shard_payload = {
+        "p": [
+            "Dir A",
+            "Dir B",
+            "Dir C",
+            "Other Dir",
+            "Star 1",
+            "Star 2",
+            "Star 3",
+            "Star 4",
+        ],
+        "m": {
+            "tt9000001": [[0, 1, 2], [4, 5, 6, 7]],
+            "tt9000002": [[0, 3], [7]],
+        },
+    }
+
+    page.route(
+        "**/movie_data.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(target_payload),
+        ),
+    )
+    page.route(
+        "**/movie_titles.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(catalog_payload),
+        ),
+    )
+    page.route(
+        "**/movie_meta/00.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(shard_payload),
+        ),
+    )
+
+    page.goto(dev_server)
+    expect(page.locator(".review-text").first).to_have_text("Ensemble clue.")
+
+    # Guess 1: exact year/runtime with no directional arrows, +1 director & +2 cast overflow badges
+    page.fill("#guess-input", "Exact Overflow Guess")
+    page.locator(".autocomplete-item", has_text="Exact Overflow Guess").click()
+    page.click("#guess-button")
+
+    card1 = page.locator(".guess-card.is-wrong.has-feedback").nth(0)
+    expect(card1.locator('.feedback-pill[data-attr="year"]')).to_have_class(
+        re.compile("is-exact")
+    )
+    expect(
+        card1.locator('.feedback-pill[data-attr="year"] .feedback-dir')
+    ).to_have_count(0)
+    expect(card1.locator('.feedback-pill[data-attr="runtime"]')).to_have_class(
+        re.compile("is-exact")
+    )
+    expect(
+        card1.locator('.feedback-pill[data-attr="runtime"] .feedback-dir')
+    ).to_have_count(0)
+
+    dir_pill1 = card1.locator('.feedback-pill[data-attr="director"]')
+    expect(dir_pill1).to_have_class(re.compile("is-exact"))
+    expect(dir_pill1.locator(".person-chip.is-exact")).to_have_text(["Dir A", "Dir B"])
+    expect(dir_pill1.locator(".person-more")).to_have_text("+1")
+
+    cast_pill1 = card1.locator('.feedback-pill[data-attr="cast"]')
+    expect(cast_pill1).to_have_class(re.compile("is-exact"))
+    expect(cast_pill1.locator(".person-chip.is-exact")).to_have_text(
+        ["Star 1", "Star 2"]
+    )
+    expect(cast_pill1.locator(".person-more")).to_have_text("+2")
+
+    # Guess 2: ↑ Longer runtime miss and partial co-director match
+    page.fill("#guess-input", "Shorter Partial Guess")
+    page.locator(".autocomplete-item", has_text="Shorter Partial Guess").click()
+    page.click("#guess-button")
+
+    card2 = page.locator(".guess-card.is-wrong.has-feedback").nth(1)
+    rt_pill2 = card2.locator('.feedback-pill[data-attr="runtime"]')
+    expect(rt_pill2).to_have_class(re.compile("is-miss"))
+    expect(rt_pill2).to_contain_text("110m")
+    expect(rt_pill2).to_contain_text("↑ Longer")
+
+    dir_pill2 = card2.locator('.feedback-pill[data-attr="director"]')
+    expect(dir_pill2).to_have_class(re.compile("is-close"))
+    expect(dir_pill2.locator(".person-chip.is-exact")).to_have_text(["Dir A"])
+    expect(dir_pill2.locator(".person-chip")).to_have_text(["Dir A", "Other Dir"])
+
+
+def test_archive_empty_metadata_recovery_and_corrupt_shard_resilience(
+    page: Page, dev_server
+):
+    today_name = date.today().strftime("%A").lower()
+    today_id = (date.today() - date(2026, 4, 10)).days
+    empty_meta_payload = {
+        "movies": {
+            today_name: [
+                {
+                    "id": today_id,
+                    "date": date.today().isoformat(),
+                    "title": "Inception",
+                    "year": 2009,
+                    "genres": [],
+                    "directors": [],
+                    "cast": [],
+                    "link": "https://letterboxd.com/film/inception/",
+                    "poster": "",
+                    "reviews": [{"text": "Sparse archived clue.", "author": "Anon"}],
+                }
+            ]
+        }
+    }
+    # Sub-case A: near-year (±1) catalog + shard recovery fills all 5 attributes without imdb_id
+    page.route(
+        "**/movie_data.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(empty_meta_payload),
+        ),
+    )
+    page.goto(dev_server)
+    expect(page.locator(".review-text").first).to_have_text("Sparse archived clue.")
+    page.fill("#guess-input", "The Dark Knight")
+    page.locator(".autocomplete-item", has_text="The Dark Knight").click()
+    page.click("#guess-button")
+
+    card = page.locator(".guess-card.is-wrong.has-feedback").first
+    expect(card.locator('.feedback-pill[data-attr="year"]')).to_have_class(
+        re.compile("is-close")
+    )
+    expect(card.locator('.feedback-pill[data-attr="year"]')).to_contain_text("↑ Newer")
+    expect(card.locator('.feedback-pill[data-attr="genres"]')).to_have_class(
+        re.compile("is-close")
+    )
+    expect(
+        card.locator('.feedback-pill[data-attr="genres"] .genre-chip.is-exact')
+    ).to_have_text(["Action"])
+    expect(card.locator('.feedback-pill[data-attr="runtime"]')).to_have_class(
+        re.compile("is-exact")
+    )
+    expect(card.locator('.feedback-pill[data-attr="runtime"]')).to_contain_text("152m")
+    expect(card.locator('.feedback-pill[data-attr="runtime"]')).to_contain_text(
+        "↓ Shorter"
+    )
+    expect(card.locator('.feedback-pill[data-attr="director"]')).to_have_class(
+        re.compile("is-exact")
+    )
+    expect(card.locator('.feedback-pill[data-attr="director"]')).to_contain_text(
+        "Christopher Nolan"
+    )
+    expect(card.locator('.feedback-pill[data-attr="cast"]')).to_have_class(
+        re.compile("is-exact")
+    )
+    expect(card.locator('.feedback-pill[data-attr="cast"]')).to_contain_text(
+        "Cillian Murphy"
+    )
+
+    # Sub-case B: invalid JSON and malformed shard object degrade gracefully with no pageerror
+    page.unroute("**/movie_data.json")
+
+    def _make_shard_handler(text):
+        def _handle(route):
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=text,
+            )
+
+        return _handle
+
+    for body in ["{not valid json", '{"bad": true}']:
+        page.unroute("**/movie_meta/*.json")
+        page.route("**/movie_meta/*.json", _make_shard_handler(body))
+        page.goto(dev_server)
+        expect(page.locator(".review-text").first).to_have_text(
+            "A dream within a dream."
+        )
+        page.fill("#guess-input", "The Dark Knight")
+        page.click("#guess-button")
+        degraded = page.locator(".guess-card.is-wrong.has-feedback").first
+        expect(degraded.locator('.feedback-pill[data-attr="year"]')).to_be_visible()
+        expect(degraded.locator('.feedback-pill[data-attr="genres"]')).to_be_visible()
+        expect(degraded.locator('.feedback-pill[data-attr="runtime"]')).to_be_visible()
+
+
+def test_autocomplete_year_fallback_highlight_clear_and_enter_submit(
+    page: Page, dev_server
+):
+    page.goto(dev_server)
+    guess_input = page.locator("#guess-input")
+    autocomplete = page.locator("#autocomplete-list")
+
+    guess_input.fill("dune 1984")
+    expect(autocomplete).to_be_visible()
+    expect(autocomplete.locator(".autocomplete-title")).to_have_text(["Dune"])
+    expect(autocomplete.locator(".autocomplete-year")).to_have_text(["1984"])
+    expect(autocomplete.locator(".autocomplete-match").first).to_have_text("Dune")
+
+    guess_input.fill("")
+    page.wait_for_timeout(100)
+    expect(autocomplete).to_be_hidden()
+
+    guess_input.fill("The Dark Knight")
+    expect(autocomplete).to_be_visible()
+    guess_input.press("Enter")
+    expect(autocomplete).to_be_hidden()
+    expect(page.locator(".guess-card.is-wrong.has-feedback")).to_be_visible()
+    expect(page.locator("#guesses-remaining .highlight")).to_have_text("9")
