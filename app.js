@@ -497,8 +497,6 @@
             if (!h) continue;
             if (h.type === 'correct') {
                 rows.push('🟩🟩🟩🟩🟩');
-            } else if (h.type === 'skip') {
-                rows.push('⏭️⬛⬛⬛⬛');
             } else if (h.type === 'wrong') {
                 const fb = h.feedback;
                 rows.push(fb && fb.hasAny
@@ -519,9 +517,6 @@
         const autocompleteList = document.getElementById('autocomplete-list');
         const autocompleteWrapper = document.querySelector('.autocomplete-wrapper');
         const statsBar = document.querySelector('.stats-bar');
-        const skipButton = document.getElementById('skip-button');
-        const guessPrompt = document.getElementById('guess-prompt');
-        const defaultPlaceholder = guessInput ? guessInput.placeholder : 'Guess a movie...';
         const guessesRemainingEl = document.querySelector('#guesses-remaining .highlight');
 
         const endScreen = document.getElementById('end-screen');
@@ -910,7 +905,6 @@
                 scrollToBottom(card);
 
                 currentReviewIndex++;
-                updateActionControls();
             }
         }
 
@@ -1179,10 +1173,10 @@
             return grid;
         }
 
-        function populateGuessCard(guessCard, isSkip, displayTitle, feedback, { peopleLoading = false } = {}) {
+        function populateGuessCard(guessCard, displayTitle, feedback, { peopleLoading = false } = {}) {
             guessCard.textContent = '';
 
-            if (!isSkip && ((feedback && feedback.hasAny) || peopleLoading)) {
+            if ((feedback && feedback.hasAny) || peopleLoading) {
                 guessCard.className = 'guess-card is-wrong has-feedback';
 
                 const header = document.createElement('div');
@@ -1201,23 +1195,23 @@
                 guessCard.appendChild(header);
                 guessCard.appendChild(createFeedbackGrid(feedback, { peopleLoading }));
             } else {
-                guessCard.className = `guess-card is-${isSkip ? 'skip' : 'wrong'}`;
+                guessCard.className = 'guess-card is-wrong';
 
                 const statusIcon = document.createElement('span');
                 statusIcon.className = 'guess-status';
-                statusIcon.textContent = isSkip ? '⏭️' : '❌';
+                statusIcon.textContent = '❌';
 
                 const guessText = document.createElement('span');
-                guessText.textContent = isSkip ? 'Skipped' : displayTitle;
+                guessText.textContent = displayTitle;
 
                 guessCard.appendChild(statusIcon);
                 guessCard.appendChild(guessText);
             }
         }
 
-        function appendGuessCard(isSkip, displayTitle, feedback, options) {
+        function appendGuessCard(displayTitle, feedback, options) {
             const guessCard = document.createElement('div');
-            populateGuessCard(guessCard, isSkip, displayTitle, feedback, options);
+            populateGuessCard(guessCard, displayTitle, feedback, options);
             reviewsContainer.appendChild(guessCard);
             scrollToBottom(guessCard);
             return guessCard;
@@ -1233,18 +1227,18 @@
                     return;
                 }
             }
-            populateGuessCard(guessCard, false, displayTitle, fullFeedback);
+            populateGuessCard(guessCard, displayTitle, fullFeedback);
         }
 
-        function finishWrongOrSkipTurn(isSkip, displayTitle, feedback, options) {
+        function finishWrongTurn(displayTitle, feedback, options) {
             const historyEntry = {
-                type: isSkip ? 'skip' : 'wrong',
-                title: isSkip ? 'Skipped' : displayTitle,
+                type: 'wrong',
+                title: displayTitle,
                 feedback: feedback || null
             };
             guessHistory.push(historyEntry);
             updateGuessesDisplay();
-            const cardEl = appendGuessCard(isSkip, displayTitle, feedback, options);
+            const cardEl = appendGuessCard(displayTitle, feedback, options);
 
             if (guessesMade >= MAX_GUESSES) {
                 endGame(false);
@@ -1256,32 +1250,31 @@
             return { cardEl, historyEntry };
         }
 
-        async function handleGuess(isSkip = false) {
+        async function handleGuess() {
             if (isGameOver || !gameData || isSubmittingGuess) return;
-            if (isSkip && (guessesMade >= MAX_GUESSES - 1 || currentReviewIndex >= gameData.reviews.length)) return;
 
             closeAutocomplete();
             const guess = guessInput.value.trim();
-            if (!isSkip && !normalizeTitle(guess)) return;
+            if (!normalizeTitle(guess)) return;
 
-            const pickedEntry = isSkip ? null : selectedCatalogEntry;
+            const pickedEntry = selectedCatalogEntry;
             guessInput.value = '';
             selectedCatalogEntry = null;
 
             isSubmittingGuess = true;
             updateActionControls();
-            let displayTitle = isSkip ? 'Skipped' : guess;
+            let displayTitle = guess;
             let feedback = null;
             let peopleLoading = false;
             let pendingHydration = null;
             try {
-                if (!isSkip && !catalogLoaded && catalogLoadPromise) {
+                if (!catalogLoaded && catalogLoadPromise) {
                     await catalogLoadPromise;
                     if (isGameOver) return;
                 }
 
-                const matchedEntry = isSkip ? null : resolveCatalogGuess(guess, catalogEntries, pickedEntry);
-                const parsedInput = isSkip ? { year: null } : extractTrailingYear(guess);
+                const matchedEntry = resolveCatalogGuess(guess, catalogEntries, pickedEntry);
+                const parsedInput = extractTrailingYear(guess);
                 const hasExplicitDuplicatePick = Boolean(
                     pickedEntry && pickedEntry.hasDuplicateTitle &&
                     (guess === pickedEntry.title ||
@@ -1294,7 +1287,7 @@
                 const sameImdbId = Boolean(targetImdbId && matchedEntry && matchedEntry.id === targetImdbId);
 
                 guessesMade++;
-                if (!isSkip && (sameImdbId || isCorrectGuess(guess, gameData.title, { guessYear: explicitGuessYear, targetYear }))) {
+                if (sameImdbId || isCorrectGuess(guess, gameData.title, { guessYear: explicitGuessYear, targetYear })) {
                     guessHistory.push({
                         type: 'correct',
                         title: matchedEntry ? matchedEntry.title : guess
@@ -1304,15 +1297,13 @@
                     return;
                 }
 
-                displayTitle = isSkip
-                    ? 'Skipped'
-                    : (matchedEntry
-                        ? (matchedEntry.hasDuplicateTitle && matchedEntry.year !== null
-                            ? `${matchedEntry.title} (${matchedEntry.year})`
-                            : matchedEntry.title)
-                        : guess);
+                displayTitle = matchedEntry
+                    ? (matchedEntry.hasDuplicateTitle && matchedEntry.year !== null
+                        ? `${matchedEntry.title} (${matchedEntry.year})`
+                        : matchedEntry.title)
+                    : guess;
 
-                if (!isSkip && matchedEntry) {
+                if (matchedEntry) {
                     const needsPeopleFetch = matchedEntry.directors === null
                         && matchedEntry.cast === null
                         && Boolean(matchedEntry.id && catalogShardCount > 0);
@@ -1352,8 +1343,7 @@
                 updateActionControls();
             }
 
-            const { cardEl, historyEntry } = finishWrongOrSkipTurn(
-                isSkip,
+            const { cardEl, historyEntry } = finishWrongTurn(
                 displayTitle,
                 feedback,
                 { peopleLoading }
@@ -1385,34 +1375,9 @@
         }
 
         function updateActionControls() {
-            const remaining = MAX_GUESSES - guessesMade;
-            const onLastGuess = remaining <= 1;
-            const noMoreReviews = Boolean(gameData && currentReviewIndex >= gameData.reviews.length);
-
             if (guessButton) {
                 guessButton.disabled = isSubmittingGuess || isGameOver;
                 guessButton.textContent = isSubmittingGuess ? 'Checking…' : 'Guess';
-            }
-            if (skipButton) {
-                skipButton.disabled = onLastGuess || noMoreReviews || isGameOver || isSubmittingGuess;
-                skipButton.title = onLastGuess
-                    ? 'Final guess — submit a movie title'
-                    : (noMoreReviews ? 'No more reviews left — submit a movie title' : '');
-            }
-
-            if (guessPrompt && guessInput) {
-                if (!isGameOver && onLastGuess) {
-                    guessPrompt.textContent = 'Final guess — enter a movie title to submit!';
-                    guessPrompt.classList.remove('hidden');
-                    guessInput.placeholder = 'Final guess — enter a movie title...';
-                } else if (!isGameOver && noMoreReviews) {
-                    guessPrompt.textContent = 'No more reviews — enter a movie title to guess!';
-                    guessPrompt.classList.remove('hidden');
-                    guessInput.placeholder = 'Enter a movie title...';
-                } else {
-                    guessPrompt.classList.add('hidden');
-                    guessInput.placeholder = defaultPlaceholder;
-                }
             }
         }
 
@@ -1512,12 +1477,7 @@
 
         guessForm.addEventListener('submit', e => {
             e.preventDefault();
-            handleGuess(false);
-        });
-
-        skipButton.addEventListener('click', e => {
-            e.preventDefault();
-            handleGuess(true);
+            handleGuess();
         });
 
         function showShareToast(message) {

@@ -42,16 +42,12 @@
 
 
             <div id="guess-area" class="guess-area">
-                <p id="guess-prompt" class="guess-prompt hidden" role="status" aria-live="polite"></p>
                 <form id="guess-form">
                     <div class="autocomplete-wrapper">
                         <ul id="autocomplete-list" class="autocomplete-list hidden" role="listbox" aria-label="Movie suggestions"></ul>
                         <input type="text" id="guess-input" placeholder="Guess a movie..." autocomplete="off" autocorrect="off" autocapitalize="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="autocomplete-list">
                     </div>
-                    <div class="button-row">
-                        <button type="submit" id="guess-button">Guess</button>
-                        <button type="button" id="skip-button" class="secondary-btn">Next review</button>
-                    </div>
+                    <button type="submit" id="guess-button">Guess</button>
                 </form>
 
             </div>
@@ -82,14 +78,13 @@
             <div class="help-steps">
                 <p>1. You are shown a <strong>review</strong> from Letterboxd for the daily movie.</p>
                 <p>2. Pick a movie from the autocomplete list to <strong>guess the title</strong> (you have <strong>10 attempts</strong>).</p>
-                <p>3. Each wrong guess compares <strong>Year</strong>, <strong>Genres</strong>, <strong>Runtime</strong>, <strong>Director</strong>, and <strong>Shared Cast</strong> against the target movie:</p>
+                <p>3. Each wrong guess reveals the next review and compares <strong>Year</strong>, <strong>Genres</strong>, <strong>Runtime</strong>, <strong>Director</strong>, and <strong>Shared Cast</strong> against the target movie:</p>
                 <p class="help-legend">
                     <span class="legend-chip is-exact">Green = match</span>
                     <span class="legend-chip is-close">Yellow = close / partial</span>
                     <span class="legend-chip is-miss">Gray = miss</span>
                 </p>
                 <p class="help-sub">Arrows (<strong>↑ Newer / ↓ Older</strong>, <strong>↑ Longer / ↓ Shorter</strong>) point toward the target movie. Year is close within ±5 years; Runtime matches within ±10 min (close within ±25 min).</p>
-                <p>4. Use <strong>Next review</strong> to reveal another review at the cost of <strong>1 guess</strong>.</p>
             </div>
             <button id="close-help-btn">Got it!</button>
         </div>

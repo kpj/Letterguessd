@@ -203,26 +203,16 @@ header p {
     justify-content: center;
     gap: 0.75rem;
     padding: 0.8rem 1.5rem;
-    background: rgba(255, 255, 255, 0.02);
-    border: 1px dashed var(--border-color);
+    background: rgba(255, 119, 85, 0.05);
+    border: 1px solid rgba(255, 119, 85, 0.2);
     border-radius: 6px;
     font-size: 0.95rem;
-    color: var(--text-primary);
+    color: var(--error-color);
     font-weight: 600;
     margin: 0 auto;
     width: fit-content;
     max-width: 90%;
     animation: fadeIn 0.3s ease forwards;
-}
-
-.guess-card.is-wrong {
-    color: var(--error-color);
-    background: rgba(255, 119, 85, 0.05);
-    border: 1px solid rgba(255, 119, 85, 0.2);
-}
-
-.guess-card.is-skip {
-    opacity: 0.8;
 }
 
 .guess-card .guess-status {
@@ -485,14 +475,6 @@ header p {
     padding: 0.85rem 0 max(1.25rem, env(safe-area-inset-bottom)) 0;
 }
 
-.guess-prompt {
-    text-align: center;
-    font-size: 0.85rem;
-    font-weight: 600;
-    color: var(--lb-orange);
-    margin-bottom: 0.5rem;
-}
-
 /* Collapse spacing for small/keyboard-on heights */
 @media (max-height: 550px) {
     .guess-area {
@@ -580,19 +562,10 @@ header p {
     font-weight: 700;
 }
 
-.button-row {
-    display: flex;
-    gap: 0.5rem;
-}
-
-.button-row button {
-    flex: 1;
+#guess-button {
+    width: 100%;
     white-space: nowrap;
     padding: 0.8rem 1rem;
-}
-
-#guess-button {
-    flex: 4;
 }
 
 input[type="text"] {
@@ -632,17 +605,6 @@ button:hover {
 
 button:active {
     transform: scale(0.98);
-}
-
-.secondary-btn {
-    background: var(--panel-bg);
-    color: var(--text-primary);
-    border: 1px solid var(--border-color);
-}
-
-.secondary-btn:hover {
-    color: var(--text-highlight);
-    border-color: var(--text-primary);
 }
 
 button:disabled {
