@@ -520,6 +520,7 @@
         let targetEnrichPromise = null;
         let autocompleteTimer = null;
         let rolloverShown = false;
+        let shareToastTimer = null;
 
         // Data URLs
         const isGitHubPages = window.location.hostname.endsWith('.github.io');
@@ -1358,6 +1359,36 @@
             handleGuess(true);
         });
 
+        function showShareToast(message) {
+            if (!shareToast) return;
+            shareToast.textContent = message;
+            shareToast.classList.remove('hidden');
+            if (shareToastTimer) clearTimeout(shareToastTimer);
+            shareToastTimer = setTimeout(() => {
+                shareToast.classList.add('hidden');
+                shareToastTimer = null;
+            }, 2500);
+        }
+
+        function copyWithExecCommand(text) {
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.setAttribute('readonly', '');
+                ta.style.position = 'fixed';
+                ta.style.top = '-9999px';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                const ok = typeof document.execCommand === 'function' && document.execCommand('copy');
+                document.body.removeChild(ta);
+                return Boolean(ok);
+            } catch (err) {
+                console.warn('Fallback copy failed:', err);
+                return false;
+            }
+        }
+
         shareButton.addEventListener('click', async () => {
             const text = generateShareText();
             const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
@@ -1371,16 +1402,19 @@
                 }
             }
 
+            let copied = false;
             if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(text)
-                    .then(() => {
-                        shareToast.classList.remove('hidden');
-                        setTimeout(() => shareToast.classList.add('hidden'), 2500);
-                    })
-                    .catch(err => {
-                        console.warn('Clipboard copy failed:', err);
-                    });
+                try {
+                    await navigator.clipboard.writeText(text);
+                    copied = true;
+                } catch (err) {
+                    console.warn('Clipboard copy failed:', err);
+                }
             }
+            if (!copied) {
+                copied = copyWithExecCommand(text);
+            }
+            showShareToast(copied ? 'Copied to clipboard!' : 'Could not copy automatically.');
         });
 
         if (helpButton && helpModal) {

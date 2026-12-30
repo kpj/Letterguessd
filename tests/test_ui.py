@@ -285,7 +285,9 @@ def dev_server(tmp_path_factory):
 
 def test_basic_load(page: Page, dev_server):
     page.goto(dev_server)
+    expect(page.locator('link[rel="icon"]')).to_have_count(1)
     expect(page.locator("header h1")).to_have_text("Letterguessd")
+    expect(page.locator("header h1")).to_have_attribute("aria-label", "Letterguessd")
     expect(page.locator("#game-id-badge")).to_be_visible()
     expect(page.locator("#hint-button")).to_have_count(0)
 
@@ -1177,6 +1179,33 @@ def test_share_output_clipboard_and_mobile_abort(page: Page, browser, dev_server
         assert not m_errors
     finally:
         ctx.close()
+
+    # When both navigator.clipboard.writeText and execCommand fail, toast shows clear fallback message
+    fail_ctx = browser.new_context()
+    try:
+        f_page = fail_ctx.new_page()
+        f_errors = []
+        f_page.on("pageerror", lambda exc: f_errors.append(str(exc)))
+        f_page.add_init_script(
+            """
+            Object.defineProperty(navigator, 'clipboard', {
+                configurable: true,
+                value: { writeText: () => Promise.reject(new Error('blocked')) }
+            });
+            document.execCommand = () => false;
+            """
+        )
+        f_page.goto(dev_server)
+        f_page.fill("#guess-input", "Inception")
+        f_page.click("#guess-button")
+        f_page.click("#share-button")
+        expect(f_page.locator("#share-toast")).to_be_visible()
+        expect(f_page.locator("#share-toast")).to_have_text(
+            "Could not copy automatically."
+        )
+        assert not f_errors
+    finally:
+        fail_ctx.close()
 
 
 def test_midnight_rollover_notice(page: Page, dev_server):
