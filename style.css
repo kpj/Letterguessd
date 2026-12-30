@@ -14,7 +14,6 @@ html {
     --lb-orange: #ff8000;
     --border-color: #445566;
     --error-color: #f75;
-    --warn-color: #f59e0b;
 }
 
 * {
@@ -294,11 +293,6 @@ header p {
     border-color: rgba(245, 158, 11, 0.5);
 }
 
-.feedback-pill.is-miss {
-    background: rgba(255, 255, 255, 0.03);
-    border-color: rgba(255, 255, 255, 0.09);
-}
-
 .feedback-label {
     font-size: 0.62rem;
     font-weight: 700;
@@ -373,23 +367,18 @@ header p {
     overflow-wrap: anywhere;
 }
 
+.genre-chip.is-miss,
+.person-chip {
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: var(--text-primary);
+}
+
 .genre-chip.is-exact,
 .person-chip.is-exact {
     background: rgba(0, 224, 84, 0.2);
     border: 1px solid rgba(0, 224, 84, 0.55);
     color: #9effc2;
-}
-
-.genre-chip.is-miss {
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    color: var(--text-primary);
-}
-
-.person-chip {
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    color: var(--text-primary);
 }
 
 .person-more {

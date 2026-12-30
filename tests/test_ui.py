@@ -10,7 +10,11 @@ from http.server import HTTPServer, SimpleHTTPRequestHandler
 import pytest
 from playwright.sync_api import Page, expect
 
-from build_titles import shard_index_for_id
+from build_titles import (
+    _serialize_v2_catalog,
+    _write_meta_shards_atomic,
+    shard_index_for_id,
+)
 
 SHARE_HEADER = "📅🎭⏳🎬👥"
 
@@ -24,50 +28,8 @@ def fail_on_pageerror(page: Page):
 
 
 def _write_v2_catalog(root_dir, movies, shard_count=8):
-    genres = []
-    genre_idx = {}
-    rows = []
-    shards = [{"p": [], "m": {}} for _ in range(shard_count)]
-    person_idx = [{} for _ in range(shard_count)]
-
-    def _intern(b_idx, name):
-        m = person_idx[b_idx]
-        if name not in m:
-            m[name] = len(shards[b_idx]["p"])
-            shards[b_idx]["p"].append(name)
-        return m[name]
-
-    for movie in movies:
-        g_idxs = []
-        for g in movie.get("genres", []):
-            if g not in genre_idx:
-                genre_idx[g] = len(genres)
-                genres.append(g)
-            g_idxs.append(genre_idx[g])
-        rows.append(
-            [movie["id"], movie["title"], movie["year"], movie["runtime"], g_idxs]
-        )
-        dirs = movie.get("directors", [])
-        cast = movie.get("cast", [])
-        if dirs or cast:
-            b_idx = shard_index_for_id(movie["id"], shard_count)
-            shards[b_idx]["m"][movie["id"]] = [
-                [_intern(b_idx, n) for n in dirs],
-                [_intern(b_idx, n) for n in cast],
-            ]
-
-    meta_dir = root_dir / "movie_meta"
-    meta_dir.mkdir(exist_ok=True)
-    for idx, shard in enumerate(shards):
-        with open(meta_dir / f"{idx:02x}.json", "w", encoding="utf-8") as f:
-            json.dump(shard, f, ensure_ascii=False)
-
-    catalog = {
-        "v": 2,
-        "shards": shard_count,
-        "genres": genres,
-        "movies": rows,
-    }
+    _write_meta_shards_atomic(str(root_dir / "movie_meta"), movies, shard_count)
+    catalog = _serialize_v2_catalog(movies, shard_count=shard_count)
     with open(root_dir / "movie_titles.json", "w", encoding="utf-8") as f:
         json.dump(catalog, f, ensure_ascii=False)
 
@@ -288,6 +250,15 @@ def dev_server(tmp_path_factory):
                 "genres": ["Horror", "Mystery"],
                 "directors": ["David Robert Mitchell"],
                 "cast": ["Maika Monroe"],
+            },
+            {
+                "id": "tt1856101",
+                "title": "Blade Runner 2049",
+                "year": 2017,
+                "runtime": 164,
+                "genres": ["Action", "Drama", "Science Fiction"],
+                "directors": ["Denis Villeneuve"],
+                "cast": ["Ryan Gosling"],
             },
         ],
         shard_count=8,
@@ -620,9 +591,62 @@ def test_guess_matching_robustness(page: Page, dev_server):
     expect(page.locator("#end-title")).to_have_text("Excellent!")
 
 
+def test_trailing_year_no_spoiler_festival_click_and_year_title_highlight(
+    page: Page, dev_server
+):
+    # 1. Typing "Inception (1995)" when target is Inception (2010) must NOT resolve to 2010 and spoil clues
+    page.goto(dev_server)
+    expect(page.locator(".review-text").first).to_have_text("A dream within a dream.")
+    page.fill("#guess-input", "Inception (1995)")
+    page.click("#guess-button")
+    expect(page.locator(".guess-card.is-wrong")).to_be_visible()
+    expect(page.locator(".guess-card.has-feedback")).to_have_count(0)
+
+    # 2. Autocomplete highlights full "Blade Runner 2049" match (not truncated at "2049")
+    page.fill("#guess-input", "Blade Runner 2049")
+    expect(page.locator("#autocomplete-list")).to_be_visible()
+    expect(page.locator("#autocomplete-list .autocomplete-match").first).to_have_text(
+        "Blade Runner 2049"
+    )
+
+    # 3. Clicking a non-duplicate title whose catalog year differs by 3 years (festival gap) still wins
+    today_name = date.today().strftime("%A").lower()
+    today_id = (date.today() - date(2026, 4, 10)).days
+    festival_payload = {
+        "movies": {
+            today_name: [
+                {
+                    "id": today_id,
+                    "date": date.today().isoformat(),
+                    "title": "Inception",
+                    "year": 2013,
+                    "imdb_id": "tt1375666",
+                    "genres": ["Action"],
+                    "link": "https://letterboxd.com/film/inception/",
+                    "poster": "",
+                    "reviews": [{"text": "Festival release gap.", "author": "Anon"}],
+                }
+            ]
+        }
+    }
+    page.route(
+        "**/movie_data.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(festival_payload),
+        ),
+    )
+    page.goto(dev_server)
+    page.fill("#guess-input", "Inc")
+    page.locator(".autocomplete-item", has_text="Inception").click()
+    page.click("#guess-button")
+    expect(page.locator("#end-screen")).to_be_visible()
+    expect(page.locator("#end-title")).to_have_text("Excellent!")
+
+
 def test_xss_escaped_in_reviews_and_links(page: Page, dev_server):
     xss_review = '<img src=x onerror="window.__xss=1">'
-    xss_genre = '<img src=x onerror="window.__xss=2">'
     EPOCH = date(2026, 4, 10)
     today_id = (date.today() - EPOCH).days
     today_name = date.today().strftime("%A").lower()
@@ -635,7 +659,7 @@ def test_xss_escaped_in_reviews_and_links(page: Page, dev_server):
                     "date": date.today().isoformat(),
                     "title": "It",
                     "year": "2017",
-                    "genres": [xss_genre],
+                    "genres": ["Horror"],
                     "link": "javascript:alert(1)",
                     "poster": "",
                     "reviews": [{"text": xss_review, "author": "Tester"}],

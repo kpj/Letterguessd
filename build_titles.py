@@ -125,30 +125,29 @@ def _normalize_people(raw_people, limit: int) -> list[str]:
     return result
 
 
-def parse_year(raw) -> int | None:
-    """Parse a valid release year integer or return None."""
+def _parse_int(raw, min_val: int = 1, max_val: int | None = None) -> int | None:
     if isinstance(raw, bool) or raw is None:
         return None
     if isinstance(raw, int):
-        return raw if 1850 <= raw <= 2100 else None
-    text = str(raw).strip()
-    if text.isdigit():
+        val = raw
+    else:
+        text = str(raw).strip()
+        if not text.isdigit():
+            return None
         val = int(text)
-        return val if 1850 <= val <= 2100 else None
-    return None
+    if val < min_val or (max_val is not None and val > max_val):
+        return None
+    return val
+
+
+def parse_year(raw) -> int | None:
+    """Parse a valid release year integer or return None."""
+    return _parse_int(raw, min_val=1850, max_val=2100)
 
 
 def parse_runtime(raw) -> int | None:
     """Parse a positive runtime integer in minutes or return None."""
-    if isinstance(raw, bool) or raw is None:
-        return None
-    if isinstance(raw, int):
-        return raw if raw > 0 else None
-    text = str(raw).strip()
-    if text.isdigit():
-        val = int(text)
-        return val if val > 0 else None
-    return None
+    return _parse_int(raw, min_val=1)
 
 
 @contextmanager
@@ -165,23 +164,59 @@ def _open_tsv_gz(source: str, timeout: int = 120):
             yield text
 
 
+@contextmanager
+def _open_tsv_rows(
+    source: str,
+    required_cols: tuple[str, ...],
+    *,
+    id_col: str | None = None,
+    id_filter: set[str] | dict[str, int] | None = None,
+    optional_cols: tuple[str, ...] = (),
+    label: str = "dataset",
+):
+    """Open a gzipped TSV, validate header columns, and yield row parts filtered by ID."""
+    with _open_tsv_gz(source) as stream:
+        header = stream.readline()
+        if not header:
+            raise ValueError(f"Empty {label} dataset: {source}")
+        cols = header.rstrip("\r\n").split("\t")
+        req_idxs = {name: cols.index(name) for name in required_cols}
+        opt_idxs = {
+            name: cols.index(name) if name in cols else None for name in optional_cols
+        }
+        max_req_idx = max(req_idxs.values())
+        id_idx = req_idxs[id_col] if id_col is not None else None
+
+        def _rows():
+            fast_prefix = id_filter is not None and id_idx == 0
+            for line in stream:
+                if fast_prefix:
+                    tab = line.find("\t")
+                    if tab == -1 or line[:tab] not in id_filter:
+                        continue
+                parts = line.rstrip("\r\n").split("\t")
+                if len(parts) <= max_req_idx:
+                    continue
+                if id_filter is not None and id_idx is not None:
+                    if parts[id_idx] not in id_filter:
+                        continue
+                yield parts
+
+        yield req_idxs, opt_idxs, _rows()
+
+
 def load_votes(
     ratings_source: str, min_votes: int = DEFAULT_MIN_VOTES
 ) -> dict[str, int]:
     """Load IMDb title IDs and vote counts meeting min_votes."""
     votes_by_id: dict[str, int] = {}
-    with _open_tsv_gz(ratings_source) as stream:
-        header = stream.readline()
-        if not header:
-            raise ValueError(f"Empty ratings dataset: {ratings_source}")
-        cols = header.rstrip("\r\n").split("\t")
-        id_idx = cols.index("tconst")
-        votes_idx = cols.index("numVotes")
-
-        for line in stream:
-            parts = line.rstrip("\r\n").split("\t")
-            if len(parts) <= max(id_idx, votes_idx):
-                continue
+    with _open_tsv_rows(ratings_source, ("tconst", "numVotes"), label="ratings") as (
+        req,
+        _,
+        rows,
+    ):
+        id_idx, votes_idx = req["tconst"], req["numVotes"]
+        for parts in rows:
             try:
                 votes = int(parts[votes_idx])
             except ValueError:
@@ -202,40 +237,30 @@ def extract_imdb_movies(
 ) -> list[dict]:
     """Extract top movie metadata sorted by IMDb vote count, preserving remakes by (title, year)."""
     candidates: list[tuple[int, str, int, dict]] = []
-    with _open_tsv_gz(basics_source) as stream:
-        header = stream.readline()
-        if not header:
-            raise ValueError(f"Empty basics dataset: {basics_source}")
-        cols = header.rstrip("\r\n").split("\t")
-        id_idx = cols.index("tconst")
-        type_idx = cols.index("titleType")
-        title_idx = cols.index("primaryTitle")
-        adult_idx = cols.index("isAdult")
-        year_idx = cols.index("startYear") if "startYear" in cols else None
-        runtime_idx = cols.index("runtimeMinutes") if "runtimeMinutes" in cols else None
-        genres_idx = cols.index("genres") if "genres" in cols else None
-        max_required_idx = max(id_idx, type_idx, title_idx, adult_idx)
+    with _open_tsv_rows(
+        basics_source,
+        ("tconst", "titleType", "primaryTitle", "isAdult"),
+        id_col="tconst",
+        id_filter=votes_by_id,
+        optional_cols=("startYear", "runtimeMinutes", "genres"),
+        label="basics",
+    ) as (req, opt, rows):
+        id_idx = req["tconst"]
+        type_idx = req["titleType"]
+        title_idx = req["primaryTitle"]
+        adult_idx = req["isAdult"]
+        year_idx = opt["startYear"]
+        runtime_idx = opt["runtimeMinutes"]
+        genres_idx = opt["genres"]
 
-        for line in stream:
-            if id_idx == 0:
-                tab = line.find("\t")
-                if tab == -1 or line[:tab] not in votes_by_id:
-                    continue
-            parts = line.rstrip("\r\n").split("\t")
-            if len(parts) <= max_required_idx:
-                continue
-            tconst = parts[id_idx]
-            votes = votes_by_id.get(tconst)
-            if votes is None:
-                continue
-            if parts[type_idx] not in ALLOWED_TITLE_TYPES:
-                continue
-            if parts[adult_idx] != "0":
+        for parts in rows:
+            if parts[type_idx] not in ALLOWED_TITLE_TYPES or parts[adult_idx] != "0":
                 continue
             title = parts[title_idx].strip()
             if not title or title == r"\N":
                 continue
 
+            tconst = parts[id_idx]
             year = (
                 parse_year(parts[year_idx])
                 if year_idx is not None and year_idx < len(parts)
@@ -251,7 +276,6 @@ def extract_imdb_movies(
                 if genres_idx is not None and genres_idx < len(parts)
                 else []
             )
-
             movie = {
                 "id": tconst,
                 "title": title,
@@ -261,7 +285,9 @@ def extract_imdb_movies(
                 "directors": [],
                 "cast": [],
             }
-            candidates.append((-votes, title.casefold(), -(year or 0), movie))
+            candidates.append(
+                (-votes_by_id[tconst], title.casefold(), -(year or 0), movie)
+            )
 
     candidates.sort(key=lambda item: (item[0], item[1], item[2]))
 
@@ -280,17 +306,6 @@ def extract_imdb_movies(
     return movies
 
 
-def extract_imdb_titles(
-    basics_source: str,
-    votes_by_id: dict[str, int],
-    limit: int = DEFAULT_LIMIT,
-) -> list[str]:
-    """Extract top deduplicated movie primary titles sorted by IMDb vote count."""
-    return [
-        m["title"] for m in extract_imdb_movies(basics_source, votes_by_id, limit=limit)
-    ]
-
-
 def load_imdb_directors(
     crew_source: str,
     selected_ids: set[str],
@@ -300,26 +315,15 @@ def load_imdb_directors(
     if not selected_ids:
         return {}
     directors_by_title: dict[str, list[str]] = {}
-    with _open_tsv_gz(crew_source) as stream:
-        header = stream.readline()
-        if not header:
-            raise ValueError(f"Empty crew dataset: {crew_source}")
-        cols = header.rstrip("\r\n").split("\t")
-        id_idx = cols.index("tconst")
-        directors_idx = cols.index("directors")
-        max_idx = max(id_idx, directors_idx)
-
-        for line in stream:
-            if id_idx == 0:
-                tab = line.find("\t")
-                if tab == -1 or line[:tab] not in selected_ids:
-                    continue
-            parts = line.rstrip("\r\n").split("\t")
-            if len(parts) <= max_idx:
-                continue
-            tconst = parts[id_idx]
-            if tconst not in selected_ids:
-                continue
+    with _open_tsv_rows(
+        crew_source,
+        ("tconst", "directors"),
+        id_col="tconst",
+        id_filter=selected_ids,
+        label="crew",
+    ) as (req, _, rows):
+        id_idx, directors_idx = req["tconst"], req["directors"]
+        for parts in rows:
             raw = parts[directors_idx].strip()
             if not raw or raw == r"\N":
                 continue
@@ -334,7 +338,7 @@ def load_imdb_directors(
                 if len(nconsts) >= max_directors:
                     break
             if nconsts:
-                directors_by_title[tconst] = nconsts
+                directors_by_title[parts[id_idx]] = nconsts
 
     logger.info(
         f"Loaded directors for {len(directors_by_title)} titles from {crew_source}."
@@ -351,28 +355,18 @@ def load_imdb_cast(
     if not selected_ids:
         return {}
     raw_by_title: dict[str, list[tuple[int, str]]] = {}
-    with _open_tsv_gz(principals_source) as stream:
-        header = stream.readline()
-        if not header:
-            raise ValueError(f"Empty principals dataset: {principals_source}")
-        cols = header.rstrip("\r\n").split("\t")
-        id_idx = cols.index("tconst")
-        order_idx = cols.index("ordering")
-        nconst_idx = cols.index("nconst")
-        category_idx = cols.index("category")
-        max_idx = max(id_idx, order_idx, nconst_idx, category_idx)
-
-        for line in stream:
-            if id_idx == 0:
-                tab = line.find("\t")
-                if tab == -1 or line[:tab] not in selected_ids:
-                    continue
-            parts = line.rstrip("\r\n").split("\t")
-            if len(parts) <= max_idx:
-                continue
-            tconst = parts[id_idx]
-            if tconst not in selected_ids:
-                continue
+    with _open_tsv_rows(
+        principals_source,
+        ("tconst", "ordering", "nconst", "category"),
+        id_col="tconst",
+        id_filter=selected_ids,
+        label="principals",
+    ) as (req, _, rows):
+        id_idx = req["tconst"]
+        order_idx = req["ordering"]
+        nconst_idx = req["nconst"]
+        category_idx = req["category"]
+        for parts in rows:
             if parts[category_idx] not in ALLOWED_CAST_CATEGORIES:
                 continue
             nconst = parts[nconst_idx].strip()
@@ -382,7 +376,7 @@ def load_imdb_cast(
                 ordering = int(parts[order_idx])
             except ValueError:
                 ordering = 9999
-            raw_by_title.setdefault(tconst, []).append((ordering, nconst))
+            raw_by_title.setdefault(parts[id_idx], []).append((ordering, nconst))
 
     cast_by_title: dict[str, list[str]] = {}
     for tconst, entries in raw_by_title.items():
@@ -410,29 +404,18 @@ def load_imdb_names(names_source: str, needed_nconsts: set[str]) -> dict[str, st
     if not needed_nconsts:
         return {}
     names: dict[str, str] = {}
-    with _open_tsv_gz(names_source) as stream:
-        header = stream.readline()
-        if not header:
-            raise ValueError(f"Empty names dataset: {names_source}")
-        cols = header.rstrip("\r\n").split("\t")
-        id_idx = cols.index("nconst")
-        name_idx = cols.index("primaryName")
-        max_idx = max(id_idx, name_idx)
-
-        for line in stream:
-            if id_idx == 0:
-                tab = line.find("\t")
-                if tab == -1 or line[:tab] not in needed_nconsts:
-                    continue
-            parts = line.rstrip("\r\n").split("\t")
-            if len(parts) <= max_idx:
-                continue
-            nconst = parts[id_idx]
-            if nconst not in needed_nconsts:
-                continue
+    with _open_tsv_rows(
+        names_source,
+        ("nconst", "primaryName"),
+        id_col="nconst",
+        id_filter=needed_nconsts,
+        label="names",
+    ) as (req, _, rows):
+        id_idx, name_idx = req["nconst"], req["primaryName"]
+        for parts in rows:
             name = parts[name_idx].strip()
             if name and name != r"\N":
-                names[nconst] = name
+                names[parts[id_idx]] = name
 
     logger.info(f"Loaded {len(names)} people names from {names_source}.")
     return names
@@ -463,9 +446,7 @@ def enrich_movies_with_people(
     )
 
     needed_nconsts: set[str] = set()
-    for nconsts in directors_by_title.values():
-        needed_nconsts.update(nconsts)
-    for nconsts in cast_by_title.values():
+    for nconsts in (*directors_by_title.values(), *cast_by_title.values()):
         needed_nconsts.update(nconsts)
 
     names = load_imdb_names(names_source, needed_nconsts)
@@ -549,28 +530,6 @@ def extract_game_movies(
     return movies
 
 
-def extract_game_titles(
-    movie_data_path: str | None,
-    history_path: str | None,
-) -> list[str]:
-    """Collect movie titles from movie_data.json and history.json if present."""
-    return [m["title"] for m in extract_game_movies(movie_data_path, history_path)]
-
-
-def _merge_people_lists(existing: list[str], extra: list[str], limit: int) -> list[str]:
-    merged: list[str] = []
-    seen: set[str] = set()
-    for name in (*existing, *extra):
-        key = name.casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        merged.append(name)
-        if len(merged) >= limit:
-            break
-    return merged
-
-
 def merge_catalog_movies(
     primary_movies: list[dict],
     game_movies: list[dict],
@@ -596,12 +555,9 @@ def merge_catalog_movies(
         title = str(raw.get("title") or "").strip()
         if not title:
             continue
-        movie_id = str(raw.get("id") or "").strip()
-        if not movie_id:
-            movie_id = f"legacy:{len(merged)}"
+        movie_id = str(raw.get("id") or "").strip() or f"legacy:{len(merged)}"
         year = parse_year(raw.get("year"))
-        dedupe_key = (title.casefold(), year)
-        if movie_id in by_id or dedupe_key in by_title_year:
+        if movie_id in by_id or (title.casefold(), year) in by_title_year:
             continue
         _register(
             {
@@ -639,6 +595,7 @@ def merge_catalog_movies(
         if target is not None:
             if target["year"] is None and year is not None:
                 target["year"] = year
+                by_title_year[(title_key, year)] = target
             if target["runtime"] is None and game.get("runtime") is not None:
                 target["runtime"] = game["runtime"]
             if not target["genres"] and game.get("genres"):
@@ -646,12 +603,9 @@ def merge_catalog_movies(
             if not target["directors"] and game.get("directors"):
                 target["directors"] = list(game["directors"])[:max_directors]
             if game.get("cast"):
-                target["cast"] = _merge_people_lists(
-                    target["cast"], game["cast"], limit=max_cast
+                target["cast"] = _normalize_people(
+                    [*target["cast"], *game["cast"]], limit=max_cast
                 )
-            continue
-
-        if (title_key, year) in by_title_year:
             continue
 
         slug = game.get("slug")
@@ -676,24 +630,6 @@ def merge_catalog_movies(
                 "cast": list(game.get("cast") or [])[:max_cast],
             }
         )
-
-    return merged
-
-
-def merge_titles(primary_titles: list[str], extra_titles: list[str]) -> list[str]:
-    """Merge extra titles into primary_titles with case-insensitive deduplication."""
-    seen: set[str] = set()
-    merged: list[str] = []
-
-    for title in (*primary_titles, *extra_titles):
-        cleaned = title.strip()
-        if not cleaned:
-            continue
-        key = cleaned.casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        merged.append(cleaned)
 
     return merged
 
@@ -772,7 +708,12 @@ def load_existing_catalog(
                 )
             return movies
 
-        if isinstance(data, dict) and isinstance(data.get("titles"), list):
+        legacy_titles = (
+            data
+            if isinstance(data, list)
+            else (data.get("titles") if isinstance(data, dict) else None)
+        )
+        if isinstance(legacy_titles, list):
             return [
                 {
                     "id": f"legacy:{i}",
@@ -783,31 +724,12 @@ def load_existing_catalog(
                     "directors": [],
                     "cast": [],
                 }
-                for i, t in enumerate(data["titles"])
-                if isinstance(t, str) and t.strip()
-            ]
-        if isinstance(data, list):
-            return [
-                {
-                    "id": f"legacy:{i}",
-                    "title": t.strip(),
-                    "year": None,
-                    "runtime": None,
-                    "genres": [],
-                    "directors": [],
-                    "cast": [],
-                }
-                for i, t in enumerate(data)
+                for i, t in enumerate(legacy_titles)
                 if isinstance(t, str) and t.strip()
             ]
     except Exception as e:
         logger.warning(f"Failed to load existing catalog from {output_path}: {e}")
     return []
-
-
-def load_existing_titles(output_path: str) -> list[str]:
-    """Load previously generated titles from output_path as a fallback cache."""
-    return [m["title"] for m in load_existing_catalog(output_path)]
 
 
 def _is_remote_source(source: str | None) -> bool:
@@ -832,8 +754,7 @@ def _fetch_imdb_catalog_with_retry(
         principals_source,
         names_source,
     )
-    is_remote = any(_is_remote_source(src) for src in sources)
-    attempts = max_attempts if is_remote else 1
+    attempts = max_attempts if any(_is_remote_source(src) for src in sources) else 1
     last_err: Exception | None = None
 
     for attempt in range(1, attempts + 1):
@@ -860,23 +781,6 @@ def _fetch_imdb_catalog_with_retry(
 
     assert last_err is not None
     raise last_err
-
-
-def _fetch_imdb_titles_with_retry(
-    basics_source: str,
-    ratings_source: str,
-    limit: int,
-    min_votes: int,
-    max_attempts: int = 3,
-) -> list[str]:
-    movies = _fetch_imdb_catalog_with_retry(
-        basics_source=basics_source,
-        ratings_source=ratings_source,
-        limit=limit,
-        min_votes=min_votes,
-        max_attempts=max_attempts,
-    )
-    return [m["title"] for m in movies]
 
 
 def _serialize_v2_catalog(movies: list[dict], shard_count: int) -> dict:
@@ -1074,6 +978,9 @@ def build_titles_catalog(
             f"Saved {shard_count} metadata shards to {resolved_meta_dir} "
             f"({total_meta_bytes / 1024:.1f} KB total)."
         )
+    elif resolved_meta_dir and os.path.isdir(resolved_meta_dir):
+        # Prevent stale shards from remaining out of sync with shards: 0 catalog
+        shutil.rmtree(resolved_meta_dir)
 
     payload = _serialize_v2_catalog(
         merged_movies, shard_count=shard_count if wrote_shards else 0

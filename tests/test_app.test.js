@@ -24,7 +24,6 @@ const {
     compareMovieAttributes,
     findHighlightRange,
     buildShareGrid,
-    buildSquares,
 } = app;
 
 test('sequel and Roman-numeral boundaries', () => {
@@ -259,6 +258,9 @@ test('resolveCatalogGuess handles selected entry, trailing year, fuzzy, and unma
     assert.equal(resolveCatalogGuess('Dune (1984)', entries).id, 'tt0087182');
     assert.equal(resolveCatalogGuess('Dune', entries).id, 'tt1160419'); // first/most-popular
     assert.equal(resolveCatalogGuess('Dune (1984)', entries, entries[1]).id, 'tt0087182');
+    assert.equal(resolveCatalogGuess('Inception (2010)', entries).id, 'tt1375666');
+    assert.equal(resolveCatalogGuess('Inception (2009)', entries).id, 'tt1375666');
+    assert.equal(resolveCatalogGuess('Inception (1995)', entries), null);
     assert.equal(resolveCatalogGuess('Incepton', entries).id, 'tt1375666');
     assert.equal(resolveCatalogGuess('Totally Made Up Film', entries), null);
 });
@@ -409,16 +411,6 @@ test('buildShareGrid renders Wordle-style multi-row grid', () => {
         buildShareGrid(fullLoss),
         [SHARE_GRID_HEADER, ...Array(MAX_GUESSES).fill('⬛⬛⬛⬛⬛')].join('\n'),
     );
-});
-
-test('buildSquares renders legacy compact row', () => {
-    const mixedWin = [
-        { type: 'wrong' },
-        { type: 'hint' },
-        { type: 'skip' },
-        { type: 'correct' },
-    ];
-    assert.equal(buildSquares(mixedWin, MAX_GUESSES), '🟥🔍🟥🟩⬜⬜⬜⬜⬜⬜');
 });
 
 test('getGameId handles epoch, day 1, year boundary, and leap day', () => {

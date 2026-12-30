@@ -1,21 +1,24 @@
 import gzip
 import json
+import stat
 import subprocess
 
 import pytest
 
 from build_titles import (
     DEFAULT_SHARD_COUNT,
+    _fetch_imdb_catalog_with_retry,
+    _write_json_atomic,
+    _write_meta_shards_atomic,
     build_titles_catalog,
     extract_game_movies,
-    extract_game_titles,
     extract_imdb_movies,
-    extract_imdb_titles,
     load_existing_catalog,
-    load_existing_titles,
+    load_imdb_cast,
+    load_imdb_directors,
+    load_imdb_names,
     load_votes,
     merge_catalog_movies,
-    merge_titles,
     normalize_genre_name,
     shard_index_for_id,
 )
@@ -94,7 +97,7 @@ def test_extract_imdb_movies_preserves_remakes_and_normalizes_genres(tmp_path):
             "tt0000006\tmovie\t\\N\tUnknown\t0\t2010\t\\N\t90\tDrama",
             "tt0000007\tshort\tShort Film\tShort Film\t0\t2019\t\\N\t10\tDrama",
             "tt0000008\tmovie\tParasite\tGisaengchung\t0\t2019\t\\N\t132\tThriller,Musical",
-            "tt0000009\tmovie\tInception\tInception\t0\t2010\t\\N\t148\tDrama",  # same (title, year) -> deduped
+            "tt0000009\tmovie\tInception\tInception\t0\t2010\t\\N\t148\tDrama",
         ],
     )
     votes_by_id = {
@@ -109,8 +112,8 @@ def test_extract_imdb_movies_preserves_remakes_and_normalizes_genres(tmp_path):
         "tt0000009": 1000,
     }
 
-    titles = extract_imdb_titles(str(basics), votes_by_id, limit=2)
-    assert titles == ["Inception", "Parasite"]
+    top_two = extract_imdb_movies(str(basics), votes_by_id, limit=2)
+    assert [m["title"] for m in top_two] == ["Inception", "Parasite"]
 
     movies = extract_imdb_movies(str(basics), votes_by_id, limit=10)
     assert [m["id"] for m in movies] == [
@@ -178,11 +181,14 @@ def test_extract_game_movies_and_merge_backfill(tmp_path):
         encoding="utf-8",
     )
 
-    game_titles = extract_game_titles(str(movie_data), str(history))
-    assert game_titles == ["The Debut", "Inception", "Pyaasa", "inception"]
-
     game_movies = extract_game_movies(str(movie_data), str(history))
-    assert game_movies[0]["genres"] == ["Drama"]  # verbose theme filtered
+    assert [m["title"] for m in game_movies] == [
+        "The Debut",
+        "Inception",
+        "Pyaasa",
+        "inception",
+    ]
+    assert game_movies[0]["genres"] == ["Drama"]
 
     primary = [
         {
@@ -193,18 +199,67 @@ def test_extract_game_movies_and_merge_backfill(tmp_path):
             "genres": [],
             "directors": [],
             "cast": ["Leo", "Joseph Gordon-Levitt"],
-        }
+        },
+        {
+            "id": "tt0050870",
+            "title": "Pyaasa",
+            "year": None,
+            "runtime": 146,
+            "genres": ["Drama"],
+            "directors": ["Guru Dutt"],
+            "cast": [],
+        },
     ]
     merged = merge_catalog_movies(primary, game_movies)
-    assert [m["title"] for m in merged] == ["Inception", "The Debut", "Pyaasa"]
+    assert [m["title"] for m in merged] == [
+        "Inception",
+        "Pyaasa",
+        "The Debut",
+        "Pyaasa",
+    ]
     assert merged[0]["runtime"] == 148
     assert merged[0]["genres"] == ["Action", "Science Fiction"]
     assert merged[0]["directors"] == ["Christopher Nolan"]
     assert merged[0]["cast"] == ["Leo", "Joseph Gordon-Levitt", "Tom Hardy"]
-    assert merged[1]["id"] == "game:the-debut"
+    assert merged[2]["id"] == "game:the-debut"
 
-    merged_titles = merge_titles(["Inception", "The Matrix"], game_titles)
-    assert merged_titles == ["Inception", "The Matrix", "The Debut", "Pyaasa"]
+    # Year backfill registers (title, year) in by_title_year so duplicates don't append
+    primary_with_year = [
+        {
+            "id": "tt0050870",
+            "title": "Pyaasa",
+            "year": None,
+            "runtime": 146,
+            "genres": ["Drama"],
+            "directors": ["Guru Dutt"],
+            "cast": [],
+        }
+    ]
+    dup_game_movies = [
+        {
+            "imdb_id": "tt0050870",
+            "slug": "pyaasa",
+            "title": "Pyaasa",
+            "year": 1957,
+            "runtime": None,
+            "genres": [],
+            "directors": [],
+            "cast": [],
+        },
+        {
+            "imdb_id": None,
+            "slug": "pyaasa-dup",
+            "title": "Pyaasa",
+            "year": 1957,
+            "runtime": None,
+            "genres": [],
+            "directors": [],
+            "cast": [],
+        },
+    ]
+    merged_year = merge_catalog_movies(primary_with_year, dup_game_movies)
+    assert len(merged_year) == 1
+    assert merged_year[0]["year"] == 1957
 
 
 def test_build_titles_catalog_full_5_tsv_pipeline(tmp_path):
@@ -252,9 +307,8 @@ def test_build_titles_catalog_full_5_tsv_pipeline(tmp_path):
         "tconst\tordering\tnconst\tcategory\tjob\tcharacters",
         "tt1375666\t2\tnm0330687\tactor\t\\N\tArthur",
         "tt1375666\t1\tnm0000138\tactor\t\\N\tCobb",
-        "tt1375666\t3\tnm0000001\tcomposer\t\\N\t\\N",  # ignored non-actor
+        "tt1375666\t3\tnm0000001\tcomposer\t\\N\t\\N",
     ]
-    # Add 12 actors to Interstellar to verify ordering and top-10 cap
     for i in range(1, 13):
         cast_rows.append(f"tt0816692\t{13 - i}\tnm90000{i:02d}\tactor\t\\N\tRole {i}")
     _write_tsv_gz(principals, cast_rows)
@@ -329,7 +383,6 @@ def test_build_titles_catalog_full_5_tsv_pipeline(tmp_path):
     assert list(tmp_path.glob("*.tmp")) == []
     assert list(tmp_path.glob(".movie_meta_*")) == []
 
-    # Verify round-trip load through load_existing_catalog
     loaded = load_existing_catalog(str(output), meta_dir=str(meta_dir))
     by_id = {m["id"]: m for m in loaded}
     assert by_id["tt1375666"]["directors"] == ["Christopher Nolan"]
@@ -338,7 +391,7 @@ def test_build_titles_catalog_full_5_tsv_pipeline(tmp_path):
         "Joseph Gordon-Levitt",
     ]
     assert len(by_id["tt0816692"]["cast"]) == 10
-    assert by_id["tt0816692"]["cast"][0] == "Actor 12"  # ordering=1
+    assert by_id["tt0816692"]["cast"][0] == "Actor 12"
     assert by_id["tt1160419"]["year"] == 2021
     assert by_id["tt0087182"]["year"] == 1984
     assert by_id["game:obscure-pick"]["directors"] == ["Auteur"]
@@ -346,7 +399,6 @@ def test_build_titles_catalog_full_5_tsv_pipeline(tmp_path):
 
 
 def test_build_titles_catalog_fallback_on_failure_v2_and_legacy(mocker, tmp_path):
-    # v2 cache fallback preserves metadata and shards
     output = tmp_path / "movie_titles.json"
     meta_dir = tmp_path / "movie_meta"
     output.write_text(
@@ -389,7 +441,6 @@ def test_build_titles_catalog_fallback_on_failure_v2_and_legacy(mocker, tmp_path
     assert reloaded[0]["directors"] == ["Dir One"]
     assert reloaded[0]["cast"] == ["Act One"]
 
-    # Legacy v1 cache fallback
     legacy_out = tmp_path / "legacy.json"
     legacy_out.write_text(json.dumps({"titles": ["Old Cached"]}), encoding="utf-8")
     legacy_titles = build_titles_catalog(
@@ -399,6 +450,33 @@ def test_build_titles_catalog_fallback_on_failure_v2_and_legacy(mocker, tmp_path
         history_path=str(tmp_path / "missing_history.json"),
     )
     assert legacy_titles == ["Old Cached", "New Daily Movie"]
+
+
+def test_build_titles_catalog_removes_stale_meta_dir_when_shards_zero(tmp_path):
+    ratings = tmp_path / "ratings.tsv.gz"
+    basics = tmp_path / "basics.tsv.gz"
+    output = tmp_path / "movie_titles.json"
+    meta_dir = tmp_path / "movie_meta"
+    meta_dir.mkdir()
+    (meta_dir / "00.json").write_text('{"p":["Old"],"m":{}}', encoding="utf-8")
+
+    _write_tsv_gz(ratings, ["tconst\tnumVotes", "tt0000001\t1000"])
+    _write_tsv_gz(
+        basics,
+        ["tconst\ttitleType\tprimaryTitle\tisAdult", "tt0000001\tmovie\tSolo\t0"],
+    )
+
+    build_titles_catalog(
+        output_path=str(output),
+        meta_dir=str(meta_dir),
+        basics_source=str(basics),
+        ratings_source=str(ratings),
+        movie_data_path=None,
+        history_path=None,
+    )
+    saved = json.loads(output.read_text(encoding="utf-8"))
+    assert saved["shards"] == 0
+    assert not meta_dir.exists()
 
 
 def test_build_titles_catalog_raises_without_cache(mocker, tmp_path):
@@ -416,16 +494,14 @@ def test_build_titles_catalog_raises_without_cache(mocker, tmp_path):
         )
 
 
-def test_fetch_imdb_titles_with_retry_remote_vs_local(mocker):
-    from build_titles import _fetch_imdb_titles_with_retry
-
+def test_fetch_imdb_catalog_with_retry_remote_vs_local(mocker):
     mock_sleep = mocker.patch("build_titles.time.sleep")
     mock_load_votes = mocker.patch(
         "build_titles.load_votes", side_effect=RuntimeError("boom")
     )
 
     with pytest.raises(RuntimeError, match="boom"):
-        _fetch_imdb_titles_with_retry(
+        _fetch_imdb_catalog_with_retry(
             basics_source="https://example.com/basics.tsv.gz",
             ratings_source="https://example.com/ratings.tsv.gz",
             limit=10,
@@ -438,7 +514,7 @@ def test_fetch_imdb_titles_with_retry_remote_vs_local(mocker):
     mock_sleep.reset_mock()
 
     with pytest.raises(RuntimeError, match="boom"):
-        _fetch_imdb_titles_with_retry(
+        _fetch_imdb_catalog_with_retry(
             basics_source="/tmp/basics.tsv.gz",
             ratings_source="/tmp/ratings.tsv.gz",
             limit=10,
@@ -453,22 +529,24 @@ def test_corrupt_game_files_legacy_cache_and_empty_tsv(tmp_path):
     bad_movie_data.write_text("{corrupt", encoding="utf-8")
     bad_history = tmp_path / "history.json"
     bad_history.write_text("{corrupt", encoding="utf-8")
-    assert extract_game_titles(str(bad_movie_data), str(bad_history)) == []
+    assert extract_game_movies(str(bad_movie_data), str(bad_history)) == []
 
     legacy_cache = tmp_path / "legacy_titles.json"
     legacy_cache.write_text(
         json.dumps(["Legacy One", "  ", "Legacy Two"]), encoding="utf-8"
     )
-    assert load_existing_titles(str(legacy_cache)) == ["Legacy One", "Legacy Two"]
+    assert [m["title"] for m in load_existing_catalog(str(legacy_cache))] == [
+        "Legacy One",
+        "Legacy Two",
+    ]
 
     empty_gz = tmp_path / "empty.tsv.gz"
     _write_tsv_gz(empty_gz, [])
     with pytest.raises(ValueError, match="Empty ratings dataset"):
         load_votes(str(empty_gz))
     with pytest.raises(ValueError, match="Empty basics dataset"):
-        extract_imdb_titles(str(empty_gz), {})
+        extract_imdb_movies(str(empty_gz), {})
 
-    # End-to-end atomic write leaves no stray .tmp files
     ratings = tmp_path / "ratings.tsv.gz"
     basics = tmp_path / "basics.tsv.gz"
     output = tmp_path / "out_titles.json"
@@ -495,10 +573,6 @@ def test_corrupt_game_files_legacy_cache_and_empty_tsv(tmp_path):
 
 
 def test_meta_shards_are_deterministic_and_world_readable(tmp_path):
-    import stat
-
-    from build_titles import _write_json_atomic, _write_meta_shards_atomic
-
     movies_a = [
         {
             "id": "tt0000002",
@@ -543,8 +617,6 @@ def test_meta_shards_are_deterministic_and_world_readable(tmp_path):
 
 
 def test_tsv_streamers_handle_reordered_id_columns(tmp_path):
-    from build_titles import load_imdb_cast, load_imdb_directors, load_imdb_names
-
     basics = tmp_path / "basics_reordered.tsv.gz"
     crew = tmp_path / "crew_reordered.tsv.gz"
     principals = tmp_path / "principals_reordered.tsv.gz"

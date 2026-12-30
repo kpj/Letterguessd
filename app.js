@@ -14,30 +14,10 @@
     };
 
     const STANDARD_MOVIE_GENRES = new Set([
-        'action',
-        'adventure',
-        'animation',
-        'biography',
-        'comedy',
-        'crime',
-        'documentary',
-        'drama',
-        'family',
-        'fantasy',
-        'film-noir',
-        'history',
-        'horror',
-        'music',
-        'musical',
-        'mystery',
-        'romance',
-        'sci-fi',
-        'science fiction',
-        'sport',
-        'tv movie',
-        'thriller',
-        'war',
-        'western'
+        'action', 'adventure', 'animation', 'biography', 'comedy', 'crime',
+        'documentary', 'drama', 'family', 'fantasy', 'film-noir', 'history',
+        'horror', 'music', 'musical', 'mystery', 'romance', 'sci-fi',
+        'science fiction', 'sport', 'tv movie', 'thriller', 'war', 'western'
     ]);
 
     // Game ID system — epoch = 2026-04-10, so ID 1 = April 11 2026
@@ -86,10 +66,7 @@
         if (!match) return { title: raw.trim(), year: null };
         const year = parseYear(match[1]);
         if (year === null) return { title: raw.trim(), year: null };
-        return {
-            title: raw.slice(0, match.index).trim(),
-            year
-        };
+        return { title: raw.slice(0, match.index).trim(), year };
     }
 
     function normalizeTitle(title) {
@@ -107,8 +84,7 @@
     function normalizeGenreKey(genre) {
         if (!genre || typeof genre !== 'string') return '';
         const cleaned = genre.trim().replace(/\s+/g, ' ').toLowerCase();
-        if (!cleaned) return '';
-        return GENRE_ALIASES[cleaned] || cleaned;
+        return cleaned ? (GENRE_ALIASES[cleaned] || cleaned) : '';
     }
 
     function filterComparableGenres(genres) {
@@ -206,85 +182,58 @@
         }
     }
 
-    function normalizeCatalogMovie(raw, index = 0) {
-        if (typeof raw === 'string') {
-            const cleaned = raw.trim();
-            if (!cleaned) return null;
-            return {
-                id: null,
-                title: cleaned,
-                year: null,
-                runtime: null,
-                genres: [],
-                directors: null,
-                cast: null,
-                _idx: index
-            };
-        }
-        if (!raw || typeof raw !== 'object' || typeof raw.title !== 'string') return null;
-        const cleaned = raw.title.trim();
+    function makeCatalogEntry(id, title, year, runtime, genres, directors, cast, entries, dedupeSet) {
+        if (typeof title !== 'string') return null;
+        const cleaned = title.trim();
         if (!cleaned) return null;
-        return {
-            id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : null,
-            title: cleaned,
-            year: parseYear(raw.year),
-            runtime: parseRuntime(raw.runtime),
-            genres: filterComparableGenres(raw.genres),
-            directors: Array.isArray(raw.directors) ? raw.directors.filter(d => typeof d === 'string' && d.trim()) : null,
-            cast: Array.isArray(raw.cast) ? raw.cast.filter(c => typeof c === 'string' && c.trim()) : null,
-            _idx: index
-        };
-    }
-
-    function appendCatalogEntry(entries, normSet, rawMovie, dedupeSet = null) {
-        const movie = normalizeCatalogMovie(rawMovie, entries.length);
-        if (!movie) return null;
-        const norm = normalizeTitle(movie.title);
+        const norm = normalizeTitle(cleaned);
         if (!norm) return null;
-
-        const yearKey = movie.year === null ? '' : String(movie.year);
-        const dedupeKey = `${norm}\0${yearKey}`;
+        const parsedYear = parseYear(year);
+        const dedupeKey = `${norm}\0${parsedYear === null ? '' : parsedYear}`;
         if (dedupeSet) {
             if (dedupeSet.has(dedupeKey)) return null;
             dedupeSet.add(dedupeKey);
-        } else if (entries.some(e => e.norm === norm && (e.year === null ? '' : String(e.year)) === yearKey)) {
+        } else if (entries.some(e => e.norm === norm && e.year === parsedYear)) {
             return null;
         }
-
         const entry = {
-            id: movie.id,
-            title: movie.title,
+            id: typeof id === 'string' && id.trim() ? id.trim() : null,
+            title: cleaned,
             norm,
             normNoArticle: stripLeadingArticle(norm),
-            year: movie.year,
-            runtime: movie.runtime,
-            genres: movie.genres,
-            directors: movie.directors,
-            cast: movie.cast,
+            year: parsedYear,
+            runtime: parseRuntime(runtime),
+            genres: filterComparableGenres(genres),
+            directors: Array.isArray(directors) ? directors.filter(d => typeof d === 'string' && d.trim()) : null,
+            cast: Array.isArray(cast) ? cast.filter(c => typeof c === 'string' && c.trim()) : null,
             hasDuplicateTitle: false
         };
-        normSet.add(norm);
         entries.push(entry);
         return entry;
     }
 
     function buildCatalogEntries(input) {
         const entries = [];
-        const normSet = new Set();
         const dedupeSet = new Set();
         if (Array.isArray(input)) {
             for (let i = 0; i < input.length; i++) {
-                appendCatalogEntry(entries, normSet, input[i], dedupeSet);
+                const raw = input[i];
+                if (typeof raw === 'string') {
+                    makeCatalogEntry(null, raw, null, null, [], null, null, entries, dedupeSet);
+                } else if (raw && typeof raw === 'object') {
+                    makeCatalogEntry(raw.id, raw.title, raw.year, raw.runtime, raw.genres, raw.directors, raw.cast, entries, dedupeSet);
+                }
             }
         }
         refreshDuplicateTitleFlags(entries);
-        return { entries, normSet };
+        return { entries };
     }
 
     function parseCatalogPayload(data) {
         if (data && typeof data === 'object' && !Array.isArray(data) && data.v === 2 && Array.isArray(data.movies)) {
             const genreTable = Array.isArray(data.genres) ? data.genres : [];
-            const movies = [];
+            const entries = [];
+            const dedupeSet = new Set();
             for (let i = 0; i < data.movies.length; i++) {
                 const row = data.movies[i];
                 if (!Array.isArray(row) || row.length < 2) continue;
@@ -292,20 +241,11 @@
                 const genres = genreIdxs
                     .map(idx => (Number.isInteger(idx) && idx >= 0 && idx < genreTable.length ? genreTable[idx] : null))
                     .filter(Boolean);
-                movies.push({
-                    id: row[0],
-                    title: row[1],
-                    year: row[2],
-                    runtime: row[3],
-                    genres,
-                    directors: null,
-                    cast: null
-                });
+                makeCatalogEntry(row[0], row[1], row[2], row[3], genres, null, null, entries, dedupeSet);
             }
-            const built = buildCatalogEntries(movies);
+            refreshDuplicateTitleFlags(entries);
             return {
-                entries: built.entries,
-                normSet: built.normSet,
+                entries,
                 shardCount: Number.isInteger(data.shards) && data.shards > 0 ? data.shards : 0
             };
         }
@@ -313,12 +253,7 @@
         const titles = Array.isArray(data)
             ? data
             : (data && Array.isArray(data.titles) ? data.titles : []);
-        const built = buildCatalogEntries(titles);
-        return {
-            entries: built.entries,
-            normSet: built.normSet,
-            shardCount: 0
-        };
+        return { entries: buildCatalogEntries(titles).entries, shardCount: 0 };
     }
 
     function rankCatalogEntries(entries, query, yearFilter, maxResults) {
@@ -356,10 +291,9 @@
 
         const yearSuffixMatch = trimmed.match(/^(.*?)(?:\s+|\s*\()((?:18|19|20|21)\d{2})\)?\s*$/);
         if (yearSuffixMatch && yearSuffixMatch[1].trim()) {
-            const qTitle = yearSuffixMatch[1].trim();
             const qYear = parseYear(yearSuffixMatch[2]);
             if (qYear !== null) {
-                const filtered = rankCatalogEntries(entries, qTitle, qYear, maxResults);
+                const filtered = rankCatalogEntries(entries, yearSuffixMatch[1].trim(), qYear, maxResults);
                 if (filtered.length > 0) return filtered;
             }
         }
@@ -394,16 +328,16 @@
             if (yearHint !== null) {
                 const exactYear = candidates.find(e => e.year === yearHint);
                 if (exactYear) return exactYear;
+                const near = candidates.filter(e => e.year !== null && Math.abs(e.year - yearHint) <= 1);
+                return near.length === 1 ? near[0] : null;
             }
             return candidates[0];
         };
 
-        const exactNorm = entries.filter(e => e.norm === g);
-        const exactMatch = pickPreferred(exactNorm);
+        const exactMatch = pickPreferred(entries.filter(e => e.norm === g));
         if (exactMatch) return exactMatch;
 
-        const noArtMatches = entries.filter(e => e.normNoArticle && e.normNoArticle === gNoArt);
-        const noArtMatch = pickPreferred(noArtMatches);
+        const noArtMatch = pickPreferred(entries.filter(e => e.normNoArticle && e.normNoArticle === gNoArt));
         if (noArtMatch) return noArtMatch;
 
         const fuzzyMatches = entries.filter(e => {
@@ -411,132 +345,67 @@
             return isFuzzyMatch(g, e.norm) || (gNoArt !== g || e.normNoArticle !== e.norm ? isFuzzyMatch(gNoArt, e.normNoArticle) : false);
         });
         if (yearHint !== null) {
-            const fuzzyExactYear = fuzzyMatches.filter(e => e.year === yearHint);
-            if (fuzzyExactYear.length === 1) return fuzzyExactYear[0];
+            const nearFuzzy = fuzzyMatches.filter(e => e.year !== null && Math.abs(e.year - yearHint) <= 1);
+            return nearFuzzy.length === 1 ? nearFuzzy[0] : null;
         }
         return fuzzyMatches.length === 1 ? fuzzyMatches[0] : null;
+    }
+
+    function compareNumeric(gVal, tVal, exactTol, closeTol) {
+        if (gVal === null || tVal === null) {
+            return { status: 'unknown', value: gVal, direction: null };
+        }
+        const diff = tVal - gVal;
+        const absDiff = Math.abs(diff);
+        return {
+            status: absDiff <= exactTol ? 'exact' : (absDiff <= closeTol ? 'close' : 'miss'),
+            value: gVal,
+            direction: diff > 0 ? 'higher' : (diff < 0 ? 'lower' : null)
+        };
+    }
+
+    function compareTaggedSet(guessList, targetList, keyFn) {
+        if (guessList.length === 0 || targetList.length === 0) {
+            return { status: 'unknown', items: [] };
+        }
+        const targetKeys = new Set(targetList.map(keyFn).filter(Boolean));
+        const seen = new Set();
+        const items = [];
+        let matchedCount = 0;
+        for (const raw of guessList) {
+            const name = raw.trim();
+            const key = keyFn(name);
+            if (!key || seen.has(key)) continue;
+            seen.add(key);
+            const matched = targetKeys.has(key);
+            if (matched) matchedCount++;
+            items.push({ name, matched });
+        }
+        const status = matchedCount > 0 && matchedCount === items.length && items.length === targetKeys.size
+            ? 'exact'
+            : (matchedCount > 0 ? 'close' : 'miss');
+        return { status, items };
+    }
+
+    function nonEmptyStrings(list) {
+        return Array.isArray(list) ? list.filter(s => typeof s === 'string' && s.trim()) : [];
     }
 
     function compareMovieAttributes(guessMeta, targetMeta) {
         const g = guessMeta || {};
         const t = targetMeta || {};
 
-        // 1. Year
-        const gYear = parseYear(g.year);
-        const tYear = parseYear(t.year);
-        let year;
-        if (gYear === null || tYear === null) {
-            year = { status: 'unknown', value: gYear, direction: null };
-        } else {
-            const diff = tYear - gYear;
-            const status = diff === 0 ? 'exact' : (Math.abs(diff) <= YEAR_CLOSE_THRESHOLD ? 'close' : 'miss');
-            year = {
-                status,
-                value: gYear,
-                direction: diff > 0 ? 'higher' : (diff < 0 ? 'lower' : null)
-            };
-        }
-
-        // 2. Genres
-        const gGenres = filterComparableGenres(g.genres);
-        const tGenres = filterComparableGenres(t.genres);
-        let genres;
-        if (gGenres.length === 0 || tGenres.length === 0) {
-            genres = { status: 'unknown', items: [] };
-        } else {
-            const targetKeys = new Set(tGenres.map(normalizeGenreKey).filter(Boolean));
-            const seenGuess = new Set();
-            const items = [];
-            let matchedCount = 0;
-            for (const name of gGenres) {
-                const key = normalizeGenreKey(name);
-                if (!key || seenGuess.has(key)) continue;
-                seenGuess.add(key);
-                const matched = targetKeys.has(key);
-                if (matched) matchedCount++;
-                items.push({ name, matched });
-            }
-            let status = 'miss';
-            if (matchedCount > 0 && matchedCount === items.length && items.length === targetKeys.size) {
-                status = 'exact';
-            } else if (matchedCount > 0) {
-                status = 'close';
-            }
-            genres = { status, items };
-        }
-
-        // 3. Runtime
-        const gRuntime = parseRuntime(g.runtime);
-        const tRuntime = parseRuntime(t.runtime);
-        let runtime;
-        if (gRuntime === null || tRuntime === null) {
-            runtime = { status: 'unknown', value: gRuntime, direction: null };
-        } else {
-            const diff = tRuntime - gRuntime;
-            const absDiff = Math.abs(diff);
-            const status = absDiff <= RUNTIME_EXACT_THRESHOLD
-                ? 'exact'
-                : (absDiff <= RUNTIME_CLOSE_THRESHOLD ? 'close' : 'miss');
-            runtime = {
-                status,
-                value: gRuntime,
-                direction: diff > 0 ? 'higher' : (diff < 0 ? 'lower' : null)
-            };
-        }
-
-        // 4. Director
-        const gDirs = Array.isArray(g.directors) ? g.directors.filter(d => typeof d === 'string' && d.trim()) : [];
-        const tDirs = Array.isArray(t.directors) ? t.directors.filter(d => typeof d === 'string' && d.trim()) : [];
-        let director;
-        if (gDirs.length === 0 || tDirs.length === 0) {
-            director = { status: 'unknown', items: [] };
-        } else {
-            const targetKeys = new Set(tDirs.map(normalizePersonName).filter(Boolean));
-            const seenGuess = new Set();
-            const items = [];
-            let matchedCount = 0;
-            for (const name of gDirs) {
-                const cleaned = name.trim();
-                const key = normalizePersonName(cleaned);
-                if (!key || seenGuess.has(key)) continue;
-                seenGuess.add(key);
-                const matched = targetKeys.has(key);
-                if (matched) matchedCount++;
-                items.push({ name: cleaned, matched });
-            }
-            let status = 'miss';
-            if (matchedCount > 0 && matchedCount === items.length && items.length === targetKeys.size) {
-                status = 'exact';
-            } else if (matchedCount > 0) {
-                status = 'close';
-            }
-            director = { status, items };
-        }
-
-        // 5. Shared Cast
-        const gCast = Array.isArray(g.cast) ? g.cast.filter(c => typeof c === 'string' && c.trim()) : [];
-        const tCast = Array.isArray(t.cast) ? t.cast.filter(c => typeof c === 'string' && c.trim()) : [];
-        let cast;
-        if (gCast.length === 0 || tCast.length === 0) {
-            cast = { status: 'unknown', shared: [] };
-        } else {
-            const targetKeys = new Set(tCast.map(normalizePersonName).filter(Boolean));
-            const seenShared = new Set();
-            const shared = [];
-            for (const name of gCast) {
-                const cleaned = name.trim();
-                const key = normalizePersonName(cleaned);
-                if (!key || seenShared.has(key)) continue;
-                if (targetKeys.has(key)) {
-                    seenShared.add(key);
-                    shared.push(cleaned);
-                }
-            }
-            cast = {
-                status: shared.length > 0 ? 'exact' : 'miss',
-                shared
-            };
-        }
+        const year = compareNumeric(parseYear(g.year), parseYear(t.year), 0, YEAR_CLOSE_THRESHOLD);
+        const genres = compareTaggedSet(filterComparableGenres(g.genres), filterComparableGenres(t.genres), normalizeGenreKey);
+        const runtime = compareNumeric(parseRuntime(g.runtime), parseRuntime(t.runtime), RUNTIME_EXACT_THRESHOLD, RUNTIME_CLOSE_THRESHOLD);
+        const director = compareTaggedSet(nonEmptyStrings(g.directors), nonEmptyStrings(t.directors), normalizePersonName);
+        const castSet = compareTaggedSet(nonEmptyStrings(g.cast), nonEmptyStrings(t.cast), normalizePersonName);
+        const cast = castSet.status === 'unknown'
+            ? { status: 'unknown', shared: [] }
+            : (() => {
+                const shared = castSet.items.filter(item => item.matched).map(item => item.name);
+                return { status: shared.length > 0 ? 'exact' : 'miss', shared };
+            })();
 
         const hasAny = [year, genres, runtime, director, cast].some(attr => attr.status !== 'unknown');
         return { hasAny, year, genres, runtime, director, cast };
@@ -565,17 +434,14 @@
 
         const startIdx = mapped.indexOf(cleanQuery);
         if (startIdx === -1) return null;
-        const endMappedIdx = startIdx + cleanQuery.length - 1;
         return {
             start: origIndices[startIdx],
-            end: origIndices[endMappedIdx] + 1
+            end: origIndices[startIdx + cleanQuery.length - 1] + 1
         };
     }
 
     function statusToEmoji(status) {
-        if (status === 'exact') return '🟩';
-        if (status === 'close') return '🟨';
-        return '⬛';
+        return status === 'exact' ? '🟩' : (status === 'close' ? '🟨' : '⬛');
     }
 
     function buildShareGrid(history) {
@@ -589,41 +455,21 @@
                 rows.push('⏭️⬛⬛⬛⬛');
             } else if (h.type === 'wrong') {
                 const fb = h.feedback;
-                if (fb && fb.hasAny) {
-                    rows.push([
-                        statusToEmoji(fb.year && fb.year.status),
-                        statusToEmoji(fb.genres && fb.genres.status),
-                        statusToEmoji(fb.runtime && fb.runtime.status),
-                        statusToEmoji(fb.director && fb.director.status),
-                        statusToEmoji(fb.cast && fb.cast.status)
-                    ].join(''));
-                } else {
-                    rows.push('⬛⬛⬛⬛⬛');
-                }
+                rows.push(fb && fb.hasAny
+                    ? [fb.year, fb.genres, fb.runtime, fb.director, fb.cast]
+                        .map(attr => statusToEmoji(attr && attr.status))
+                        .join('')
+                    : '⬛⬛⬛⬛⬛');
             }
         }
         return rows.join('\n');
-    }
-
-    function buildSquares(history, maxGuesses = MAX_GUESSES) {
-        const squares = [];
-        for (let i = 0; i < maxGuesses; i++) {
-            const h = history[i];
-            if (h) {
-                if (h.type === 'correct') squares.push('🟩');
-                else if (h.type === 'hint') squares.push('🔍');
-                else if (h.type === 'wrong' || h.type === 'skip') squares.push('🟥');
-            } else {
-                squares.push('⬜');
-            }
-        }
-        return squares.join('');
     }
 
     function initApp() {
         const reviewsContainer = document.getElementById('reviews-container');
         const guessForm = document.getElementById('guess-form');
         const guessInput = document.getElementById('guess-input');
+        const guessButton = document.getElementById('guess-button');
         const autocompleteList = document.getElementById('autocomplete-list');
         const autocompleteWrapper = document.querySelector('.autocomplete-wrapper');
         const skipButton = document.getElementById('skip-button');
@@ -651,17 +497,16 @@
         const closeHelpBtn = document.getElementById('close-help-btn');
         const closeModalX = document.querySelector('.close-modal');
 
-        let gameData = null;       // the selected movie object
+        let gameData = null;
         let currentReviewIndex = 0;
         let guessesMade = 0;
-        let guessHistory = [];     // { type, title, feedback? }
+        let guessHistory = [];
         let isGameOver = false;
         let hasWon = false;
-        let activeGameId = null;   // the game ID currently being played
+        let activeGameId = null;
 
         // Autocomplete catalog state
         let catalogEntries = [];
-        let catalogNormSet = new Set();
         let catalogShardCount = 0;
         let catalogLoaded = false;
         let catalogLoadPromise = null;
@@ -731,8 +576,8 @@
                 year: parseYear(gameData.year),
                 runtime: parseRuntime(gameData.runtime),
                 genres: filterComparableGenres(gameData.genres),
-                directors: Array.isArray(gameData.directors) ? gameData.directors.filter(d => typeof d === 'string' && d.trim()) : [],
-                cast: Array.isArray(gameData.cast) ? gameData.cast.filter(c => typeof c === 'string' && c.trim()) : []
+                directors: nonEmptyStrings(gameData.directors),
+                cast: nonEmptyStrings(gameData.cast)
             };
         }
 
@@ -781,10 +626,7 @@
             const hex = shardIndexForId(movieId, catalogShardCount).toString(16).padStart(2, '0');
             if (!metaShardCache.has(hex)) {
                 const promise = fetch(`${META_BASE}${hex}.json`)
-                    .then(res => {
-                        if (!res.ok) return null;
-                        return res.json();
-                    })
+                    .then(res => (res.ok ? res.json() : null))
                     .catch(err => {
                         console.warn(`Metadata shard ${hex} unavailable:`, err);
                         return null;
@@ -800,10 +642,7 @@
                 const resolve = (idxs) => (Array.isArray(idxs)
                     ? idxs.map(i => (Number.isInteger(i) && i >= 0 && i < shard.p.length ? shard.p[i] : null)).filter(Boolean)
                     : []);
-                return {
-                    directors: resolve(pair[0]),
-                    cast: resolve(pair[1])
-                };
+                return { directors: resolve(pair[0]), cast: resolve(pair[1]) };
             });
         }
 
@@ -817,12 +656,9 @@
                 targetEnrichPromise = Promise.resolve(base);
                 return targetEnrichPromise;
             }
-            if (base.runtime === null && match.runtime !== null) {
-                base.runtime = match.runtime;
-            }
-            if (base.genres.length === 0 && match.genres.length > 0) {
-                base.genres = [...match.genres];
-            }
+            if (base.runtime === null && match.runtime !== null) base.runtime = match.runtime;
+            if (base.genres.length === 0 && match.genres.length > 0) base.genres = [...match.genres];
+
             targetEnrichPromise = fetchMoviePeopleMeta(match.id).then(people => {
                 if (people) {
                     if (base.directors.length === 0 && people.directors.length > 0) {
@@ -869,9 +705,7 @@
             reviewsContainer.appendChild(box);
         }
 
-        // Two-phase data lookup:
-        // 1. Current / upcoming game: check movie_data.json for a matching entry by ID.
-        // 2. Past game (or unmapped ID): look up in history.json by ID.
+        // Two-phase data lookup: movie_data.json first, then history.json.
         loadTitleCatalog();
         if (!hasValidIdParam) {
             showLoadError('Invalid game ID.');
@@ -887,9 +721,7 @@
                 })
                 .then(data => {
                     let entry = null;
-
                     if (data && data.movies) {
-                        // Search for an explicit matching ID across all scheduled days
                         for (const day of Object.keys(data.movies)) {
                             const match = data.movies[day].find(m => m.id === id);
                             if (match) {
@@ -898,8 +730,6 @@
                             }
                         }
 
-                        // Fallback for fixtures or un-dated entries:
-                        // Only match by weekday if this is today or a future day (not past replay)
                         if (!entry && id >= todayId) {
                             const targetDate = new Date(EPOCH.getTime() + (id * MS_PER_DAY));
                             const dayName = new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: 'UTC' }).format(targetDate).toLowerCase();
@@ -955,7 +785,6 @@
                     rolloverShown = true;
                     showNotice('A new daily movie is available!', 'Load Today');
                 }
-                // Next midnight in local time
                 const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
                 const diff = tomorrow - now;
 
@@ -968,9 +797,8 @@
                 const m = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
                 const s = Math.floor((diff % (1000 * 60)) / 1000);
 
-                const display = [h, m, s].map(v => v.toString().padStart(2, '0')).join(':');
                 if (timerCountdownEl) {
-                    timerCountdownEl.textContent = display;
+                    timerCountdownEl.textContent = [h, m, s].map(v => v.toString().padStart(2, '0')).join(':');
                 }
             }
 
@@ -982,12 +810,8 @@
 
         function scrollToBottom(el) {
             if (!el) return;
-            // We use a slight timeout to ensure the DOM has updated and style reflows are done
             setTimeout(() => {
-                el.scrollIntoView({
-                    behavior: 'smooth',
-                    block: 'end'
-                });
+                el.scrollIntoView({ behavior: 'smooth', block: 'end' });
             }, 50);
         }
 
@@ -1027,15 +851,17 @@
             if (!gameData || !gameData.title || catalogEntries.length === 0) return;
             if (findTargetCatalogMatch()) return;
 
-            appendCatalogEntry(catalogEntries, catalogNormSet, {
-                id: gameData.imdb_id || null,
-                title: gameData.title,
-                year: gameData.year,
-                runtime: gameData.runtime,
-                genres: gameData.genres,
-                directors: gameData.directors,
-                cast: gameData.cast
-            });
+            makeCatalogEntry(
+                gameData.imdb_id || null,
+                gameData.title,
+                gameData.year,
+                gameData.runtime,
+                gameData.genres,
+                gameData.directors,
+                gameData.cast,
+                catalogEntries,
+                null
+            );
             refreshDuplicateTitleFlags(catalogEntries);
         }
 
@@ -1048,14 +874,11 @@
                 .then(data => {
                     const parsed = parseCatalogPayload(data);
                     catalogEntries = parsed.entries;
-                    catalogNormSet = parsed.normSet;
                     catalogShardCount = parsed.shardCount;
                     ensureActiveGameTitleInCatalog();
-                    if (gameData) {
-                        enrichTargetMovieMeta();
-                    }
+                    if (gameData) enrichTargetMovieMeta();
                     if (guessInput && document.activeElement === guessInput && guessInput.value.trim()) {
-                        renderAutocomplete(searchMovieTitleEntries(guessInput.value), guessInput.value);
+                        renderAutocomplete(searchCatalogEntries(catalogEntries, guessInput.value), guessInput.value);
                     }
                 })
                 .catch(err => {
@@ -1065,10 +888,6 @@
                     catalogLoaded = true;
                 });
             return catalogLoadPromise;
-        }
-
-        function searchMovieTitleEntries(rawQuery, maxResults = MAX_SUGGESTIONS) {
-            return searchCatalogEntries(catalogEntries, rawQuery, maxResults);
         }
 
         function closeAutocomplete() {
@@ -1126,7 +945,7 @@
             autocompleteList.textContent = '';
 
             const yearStrip = rawQuery.trim().match(/^(.*?)(?:\s+|\s*\()((?:18|19|20|21)\d{2})\)?\s*$/);
-            const highlightQuery = yearStrip && yearStrip[1].trim() ? yearStrip[1].trim() : rawQuery;
+            const fallbackQuery = yearStrip && yearStrip[1].trim() ? yearStrip[1].trim() : null;
 
             matches.forEach((entry, idx) => {
                 const title = entry.title;
@@ -1138,18 +957,15 @@
 
                 const titleSpan = document.createElement('span');
                 titleSpan.className = 'autocomplete-title';
-                const range = findHighlightRange(title, highlightQuery);
+                const range = findHighlightRange(title, rawQuery)
+                    || (fallbackQuery ? findHighlightRange(title, fallbackQuery) : null);
                 if (range) {
-                    if (range.start > 0) {
-                        titleSpan.appendChild(document.createTextNode(title.slice(0, range.start)));
-                    }
+                    if (range.start > 0) titleSpan.appendChild(document.createTextNode(title.slice(0, range.start)));
                     const mark = document.createElement('span');
                     mark.className = 'autocomplete-match';
                     mark.textContent = title.slice(range.start, range.end);
                     titleSpan.appendChild(mark);
-                    if (range.end < title.length) {
-                        titleSpan.appendChild(document.createTextNode(title.slice(range.end)));
-                    }
+                    if (range.end < title.length) titleSpan.appendChild(document.createTextNode(title.slice(range.end)));
                 } else {
                     titleSpan.textContent = title;
                 }
@@ -1162,14 +978,8 @@
                     li.appendChild(yearSpan);
                 }
 
-                li.addEventListener('mousedown', e => {
-                    // Keep focus on the input when clicking a suggestion
-                    e.preventDefault();
-                });
-                li.addEventListener('click', () => {
-                    selectSuggestion(entry);
-                });
-
+                li.addEventListener('mousedown', e => e.preventDefault());
+                li.addEventListener('click', () => selectSuggestion(entry));
                 autocompleteList.appendChild(li);
             });
 
@@ -1187,15 +997,44 @@
             label.className = 'feedback-label';
             label.textContent = labelText;
             pill.appendChild(label);
-
             return pill;
         }
 
-        function createDirectionSpan(direction, higherText, lowerText) {
-            const dir = document.createElement('span');
-            dir.className = 'feedback-dir';
-            dir.textContent = direction === 'higher' ? higherText : lowerText;
-            return dir;
+        function createNumericFeedbackPill(attrKey, attr, labelText, displayValue, higherText, lowerText) {
+            const pill = createFeedbackPill(attrKey, attr.status, labelText);
+            const valWrap = document.createElement('div');
+            valWrap.className = 'feedback-value';
+            const num = document.createElement('span');
+            num.textContent = displayValue;
+            valWrap.appendChild(num);
+            if (attr.direction) {
+                const dir = document.createElement('span');
+                dir.className = 'feedback-dir';
+                dir.textContent = attr.direction === 'higher' ? higherText : lowerText;
+                valWrap.appendChild(dir);
+            }
+            pill.appendChild(valWrap);
+            return pill;
+        }
+
+        function createChipsContainer(containerClass, items, chipClass, maxVisible = items.length) {
+            const chips = document.createElement('div');
+            chips.className = containerClass;
+            const visible = items.slice(0, maxVisible);
+            for (const item of visible) {
+                const chip = document.createElement('span');
+                chip.className = typeof item.className === 'string' ? item.className : chipClass;
+                chip.textContent = item.name;
+                chips.appendChild(chip);
+            }
+            const extra = items.length - visible.length;
+            if (extra > 0) {
+                const more = document.createElement('span');
+                more.className = 'person-more';
+                more.textContent = `+${extra}`;
+                chips.appendChild(more);
+            }
+            return chips;
         }
 
         function createFeedbackGrid(feedback) {
@@ -1203,89 +1042,38 @@
             grid.className = 'feedback-grid';
 
             if (feedback.year && feedback.year.status !== 'unknown') {
-                const pill = createFeedbackPill('year', feedback.year.status, 'Year');
-                const valWrap = document.createElement('div');
-                valWrap.className = 'feedback-value';
-                const num = document.createElement('span');
-                num.textContent = String(feedback.year.value);
-                valWrap.appendChild(num);
-                if (feedback.year.direction) {
-                    valWrap.appendChild(createDirectionSpan(feedback.year.direction, '↑ Newer', '↓ Older'));
-                }
-                pill.appendChild(valWrap);
-                grid.appendChild(pill);
+                grid.appendChild(createNumericFeedbackPill(
+                    'year', feedback.year, 'Year', String(feedback.year.value), '↑ Newer', '↓ Older'
+                ));
             }
-
             if (feedback.genres && feedback.genres.status !== 'unknown') {
                 const pill = createFeedbackPill('genres', feedback.genres.status, 'Genres');
-                const chips = document.createElement('div');
-                chips.className = 'genre-chips';
-                for (const item of feedback.genres.items) {
-                    const chip = document.createElement('span');
-                    chip.className = `genre-chip is-${item.matched ? 'exact' : 'miss'}`;
-                    chip.textContent = item.name;
-                    chips.appendChild(chip);
-                }
-                pill.appendChild(chips);
+                const items = feedback.genres.items.map(item => ({
+                    name: item.name,
+                    className: `genre-chip is-${item.matched ? 'exact' : 'miss'}`
+                }));
+                pill.appendChild(createChipsContainer('genre-chips', items, 'genre-chip'));
                 grid.appendChild(pill);
             }
-
             if (feedback.runtime && feedback.runtime.status !== 'unknown') {
-                const pill = createFeedbackPill('runtime', feedback.runtime.status, 'Runtime');
-                const valWrap = document.createElement('div');
-                valWrap.className = 'feedback-value';
-                const num = document.createElement('span');
-                num.textContent = `${feedback.runtime.value}m`;
-                valWrap.appendChild(num);
-                if (feedback.runtime.direction) {
-                    valWrap.appendChild(createDirectionSpan(feedback.runtime.direction, '↑ Longer', '↓ Shorter'));
-                }
-                pill.appendChild(valWrap);
-                grid.appendChild(pill);
+                grid.appendChild(createNumericFeedbackPill(
+                    'runtime', feedback.runtime, 'Runtime', `${feedback.runtime.value}m`, '↑ Longer', '↓ Shorter'
+                ));
             }
-
             if (feedback.director && feedback.director.status !== 'unknown') {
                 const pill = createFeedbackPill('director', feedback.director.status, 'Director');
-                const chips = document.createElement('div');
-                chips.className = 'person-chips';
-                const visible = feedback.director.items.slice(0, 2);
-                for (const item of visible) {
-                    const chip = document.createElement('span');
-                    chip.className = `person-chip${item.matched ? ' is-exact' : ''}`;
-                    chip.textContent = item.name;
-                    chips.appendChild(chip);
-                }
-                const extra = feedback.director.items.length - visible.length;
-                if (extra > 0) {
-                    const more = document.createElement('span');
-                    more.className = 'person-more';
-                    more.textContent = `+${extra}`;
-                    chips.appendChild(more);
-                }
-                pill.appendChild(chips);
+                const items = feedback.director.items.map(item => ({
+                    name: item.name,
+                    className: `person-chip${item.matched ? ' is-exact' : ''}`
+                }));
+                pill.appendChild(createChipsContainer('person-chips', items, 'person-chip', 2));
                 grid.appendChild(pill);
             }
-
             if (feedback.cast && feedback.cast.status !== 'unknown') {
                 const pill = createFeedbackPill('cast', feedback.cast.status, 'Shared Cast');
                 if (feedback.cast.shared.length > 0) {
-                    const chips = document.createElement('div');
-                    chips.className = 'person-chips';
-                    const visible = feedback.cast.shared.slice(0, 2);
-                    for (const name of visible) {
-                        const chip = document.createElement('span');
-                        chip.className = 'person-chip is-exact';
-                        chip.textContent = name;
-                        chips.appendChild(chip);
-                    }
-                    const extra = feedback.cast.shared.length - visible.length;
-                    if (extra > 0) {
-                        const more = document.createElement('span');
-                        more.className = 'person-more';
-                        more.textContent = `+${extra}`;
-                        chips.appendChild(more);
-                    }
-                    pill.appendChild(chips);
+                    const items = feedback.cast.shared.map(name => ({ name, className: 'person-chip is-exact' }));
+                    pill.appendChild(createChipsContainer('person-chips', items, 'person-chip', 2));
                 } else {
                     const val = document.createElement('div');
                     val.className = 'feedback-value is-muted';
@@ -1350,7 +1138,6 @@
                 endGame(false);
                 return;
             }
-
             if (currentReviewIndex < gameData.reviews.length) {
                 revealNextReview();
             }
@@ -1362,16 +1149,16 @@
 
             closeAutocomplete();
             const guess = guessInput.value.trim();
-            if (!isSkip && !normalizeTitle(guess)) return; // ignore empty or punctuation-only submit
+            if (!isSkip && !normalizeTitle(guess)) return;
 
             const pickedEntry = isSkip ? null : selectedCatalogEntry;
             guessInput.value = '';
             selectedCatalogEntry = null;
 
             isSubmittingGuess = true;
+            updateActionControls();
             let displayTitle = isSkip ? 'Skipped' : guess;
             let feedback = null;
-            let resolvedCorrect = false;
             try {
                 if (!isSkip && !catalogLoaded && catalogLoadPromise) {
                     await catalogLoadPromise;
@@ -1380,21 +1167,16 @@
 
                 const matchedEntry = isSkip ? null : resolveCatalogGuess(guess, catalogEntries, pickedEntry);
                 const parsedInput = isSkip ? { year: null } : extractTrailingYear(guess);
-                const hasExplicitSelection = Boolean(
-                    pickedEntry &&
+                const hasExplicitDuplicatePick = Boolean(
+                    pickedEntry && pickedEntry.hasDuplicateTitle &&
                     (guess === pickedEntry.title ||
                         (pickedEntry.year !== null && guess === `${pickedEntry.title} (${pickedEntry.year})`))
                 );
-                const explicitGuessYear = hasExplicitSelection ? pickedEntry.year : parsedInput.year;
+                const explicitGuessYear = hasExplicitDuplicatePick ? pickedEntry.year : parsedInput.year;
                 const targetYear = parseYear(gameData.year);
 
                 guessesMade++;
-                resolvedCorrect = !isSkip && isCorrectGuess(guess, gameData.title, {
-                    guessYear: explicitGuessYear,
-                    targetYear
-                });
-
-                if (resolvedCorrect) {
+                if (!isSkip && isCorrectGuess(guess, gameData.title, { guessYear: explicitGuessYear, targetYear })) {
                     guessHistory.push({
                         type: 'correct',
                         title: matchedEntry ? matchedEntry.title : guess
@@ -1416,36 +1198,26 @@
                     const needsPeopleFetch = matchedEntry.directors === null
                         && matchedEntry.cast === null
                         && Boolean(matchedEntry.id && catalogShardCount > 0);
-                    if (!needsPeopleFetch && targetEnrichDone && targetEnrichedMeta) {
-                        const guessMeta = {
-                            title: matchedEntry.title,
-                            year: matchedEntry.year,
-                            runtime: matchedEntry.runtime,
-                            genres: matchedEntry.genres,
-                            directors: matchedEntry.directors || [],
-                            cast: matchedEntry.cast || []
-                        };
-                        feedback = compareMovieAttributes(guessMeta, targetEnrichedMeta);
-                    } else {
-                        const [targetMeta, people] = await Promise.all([
+                    const [targetMeta, people] = (!needsPeopleFetch && targetEnrichDone && targetEnrichedMeta)
+                        ? [targetEnrichedMeta, { directors: matchedEntry.directors || [], cast: matchedEntry.cast || [] }]
+                        : await Promise.all([
                             targetEnrichPromise || Promise.resolve(getBaseTargetMeta()),
                             needsPeopleFetch
                                 ? fetchMoviePeopleMeta(matchedEntry.id)
                                 : Promise.resolve({ directors: matchedEntry.directors || [], cast: matchedEntry.cast || [] })
                         ]);
-                        const guessMeta = {
-                            title: matchedEntry.title,
-                            year: matchedEntry.year,
-                            runtime: matchedEntry.runtime,
-                            genres: matchedEntry.genres,
-                            directors: (people && people.directors) || [],
-                            cast: (people && people.cast) || []
-                        };
-                        feedback = compareMovieAttributes(guessMeta, targetMeta);
-                    }
+                    feedback = compareMovieAttributes({
+                        title: matchedEntry.title,
+                        year: matchedEntry.year,
+                        runtime: matchedEntry.runtime,
+                        genres: matchedEntry.genres,
+                        directors: (people && people.directors) || [],
+                        cast: (people && people.cast) || []
+                    }, targetMeta);
                 }
             } finally {
                 isSubmittingGuess = false;
+                updateActionControls();
             }
 
             finishWrongOrSkipTurn(isSkip, displayTitle, feedback);
@@ -1456,8 +1228,11 @@
             const onLastGuess = remaining <= 1;
             const noMoreReviews = Boolean(gameData && currentReviewIndex >= gameData.reviews.length);
 
+            if (guessButton) {
+                guessButton.disabled = isSubmittingGuess || isGameOver;
+            }
             if (skipButton) {
-                skipButton.disabled = onLastGuess || noMoreReviews || isGameOver;
+                skipButton.disabled = onLastGuess || noMoreReviews || isGameOver || isSubmittingGuess;
                 skipButton.title = onLastGuess
                     ? 'Final guess — submit a movie title'
                     : (noMoreReviews ? 'No more reviews left — submit a movie title' : '');
@@ -1480,8 +1255,7 @@
         }
 
         function updateGuessesDisplay() {
-            const remaining = MAX_GUESSES - guessesMade;
-            guessesRemainingEl.textContent = remaining;
+            guessesRemainingEl.textContent = MAX_GUESSES - guessesMade;
             updateActionControls();
         }
 
@@ -1493,13 +1267,8 @@
             guessArea.classList.add('hidden');
             endScreen.classList.remove('hidden');
 
-            if (won) {
-                endTitle.textContent = 'Excellent!';
-                endTitle.style.color = 'var(--lb-green)';
-            } else {
-                endTitle.textContent = 'Game Over';
-                endTitle.style.color = 'var(--error-color)';
-            }
+            endTitle.textContent = won ? 'Excellent!' : 'Game Over';
+            endTitle.style.color = won ? 'var(--lb-green)' : 'var(--error-color)';
 
             movieTitleName.textContent = `${gameData.title} (${gameData.year})`;
             if (typeof gameData.link === 'string' && /^https?:\/\//i.test(gameData.link)) {
@@ -1508,7 +1277,6 @@
                 movieTitleLink.removeAttribute('href');
             }
 
-            // Show movie poster if available
             if (gameData.poster) {
                 moviePoster.src = gameData.poster;
                 moviePoster.classList.remove('hidden');
@@ -1520,23 +1288,17 @@
             statsP.textContent = `You used ${guessesMade} ${guessWord} out of ${MAX_GUESSES}.`;
             endStats.appendChild(statsP);
 
-            // Render the Wordle-style emoji grid inline in the end screen
             sharePreview.textContent = buildShareGrid(guessHistory);
 
-            // Scroll so the top of the result is visible
             setTimeout(() => {
-                endScreen.scrollIntoView({
-                    behavior: 'smooth',
-                    block: 'start'
-                });
+                endScreen.scrollIntoView({ behavior: 'smooth', block: 'start' });
             }, 100);
         }
 
         function generateShareText() {
             const score = hasWon ? guessesMade : 'X';
             const id = activeGameId ?? requestedId;
-            const base = window.location.origin + window.location.pathname;
-            const shareUrl = `${base}?id=${id}`;
+            const shareUrl = `${window.location.origin}${window.location.pathname}?id=${id}`;
             return `Letterguessd #${id}: ${score}/${MAX_GUESSES}\n${buildShareGrid(guessHistory)}\n${shareUrl}`;
         }
 
@@ -1553,7 +1315,7 @@
             }
             autocompleteTimer = setTimeout(() => {
                 autocompleteTimer = null;
-                renderAutocomplete(searchMovieTitleEntries(guessInput.value), guessInput.value);
+                renderAutocomplete(searchCatalogEntries(catalogEntries, guessInput.value), guessInput.value);
             }, 60);
         });
 
@@ -1563,12 +1325,10 @@
 
             if (e.key === 'ArrowDown') {
                 e.preventDefault();
-                const nextIndex = activeSuggestionIndex >= currentMatches.length - 1 ? 0 : activeSuggestionIndex + 1;
-                setActiveSuggestion(nextIndex);
+                setActiveSuggestion(activeSuggestionIndex >= currentMatches.length - 1 ? 0 : activeSuggestionIndex + 1);
             } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
-                const prevIndex = activeSuggestionIndex <= 0 ? currentMatches.length - 1 : activeSuggestionIndex - 1;
-                setActiveSuggestion(prevIndex);
+                setActiveSuggestion(activeSuggestionIndex <= 0 ? currentMatches.length - 1 : activeSuggestionIndex - 1);
             } else if (e.key === 'Enter') {
                 if (activeSuggestionIndex >= 0) {
                     e.preventDefault();
@@ -1604,11 +1364,10 @@
 
             if (isMobile && navigator.share) {
                 try {
-                    await navigator.share({ text: text });
+                    await navigator.share({ text });
                     return;
                 } catch (err) {
                     if (err && err.name === 'AbortError') return;
-                    // Fallback to clipboard if share fails
                 }
             }
 
@@ -1624,22 +1383,18 @@
             }
         });
 
-        // Help Modal Logic
         if (helpButton && helpModal) {
-            helpButton.addEventListener('click', () => {
-                helpModal.classList.remove('hidden');
-            });
+            helpButton.addEventListener('click', () => helpModal.classList.remove('hidden'));
         }
-
         const closeHelp = () => {
             if (helpModal) helpModal.classList.add('hidden');
         };
         closeHelpBtn.addEventListener('click', closeHelp);
         closeModalX.addEventListener('click', closeHelp);
-        window.addEventListener('click', (e) => {
+        window.addEventListener('click', e => {
             if (e.target === helpModal) closeHelp();
         });
-        document.addEventListener('keydown', (e) => {
+        document.addEventListener('keydown', e => {
             if (e.key === 'Escape' && helpModal && !helpModal.classList.contains('hidden')) {
                 closeHelp();
             }
@@ -1675,8 +1430,7 @@
             resolveCatalogGuess,
             compareMovieAttributes,
             findHighlightRange,
-            buildShareGrid,
-            buildSquares
+            buildShareGrid
         });
     }
 
