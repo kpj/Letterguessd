@@ -452,6 +452,7 @@ header p {
 .guess-area {
     position: sticky;
     bottom: 0;
+    z-index: 150;
     background: linear-gradient(to top, var(--bg-color) 80%, transparent);
     padding: 1rem 0 max(2rem, env(safe-area-inset-bottom)) 0;
 }

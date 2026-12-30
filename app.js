@@ -472,6 +472,7 @@
         const guessButton = document.getElementById('guess-button');
         const autocompleteList = document.getElementById('autocomplete-list');
         const autocompleteWrapper = document.querySelector('.autocomplete-wrapper');
+        const statsBar = document.querySelector('.stats-bar');
         const skipButton = document.getElementById('skip-button');
         const guessPrompt = document.getElementById('guess-prompt');
         const defaultPlaceholder = guessInput ? guessInput.placeholder : 'Guess a movie...';
@@ -906,6 +907,7 @@
             activeSuggestionIndex = -1;
             if (autocompleteList) {
                 autocompleteList.classList.add('hidden');
+                autocompleteList.style.maxHeight = '';
                 autocompleteList.textContent = '';
             }
             if (guessInput) {
@@ -989,6 +991,12 @@
                 li.addEventListener('click', () => selectSuggestion(entry));
                 autocompleteList.appendChild(li);
             });
+
+            const inputRect = guessInput.getBoundingClientRect();
+            const statsRect = statsBar ? statsBar.getBoundingClientRect() : null;
+            const topBound = statsRect ? Math.max(8, statsRect.bottom + 6) : 8;
+            const availAbove = Math.floor(inputRect.top - topBound - 6);
+            autocompleteList.style.maxHeight = `${Math.max(120, Math.min(260, availAbove))}px`;
 
             autocompleteList.classList.remove('hidden');
             guessInput.setAttribute('aria-expanded', 'true');

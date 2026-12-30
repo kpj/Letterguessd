@@ -975,6 +975,15 @@ def test_autocomplete_click_fills_without_submitting(page: Page, dev_server):
 
     guess_input = page.locator("#guess-input")
     autocomplete = page.locator("#autocomplete-list")
+    stats_bar = page.locator(".stats-bar")
+
+    # Multi-match query hits maxHeight cap and must stay strictly below sticky .stats-bar
+    guess_input.fill("e")
+    expect(autocomplete).to_be_visible()
+    ac_box = autocomplete.bounding_box()
+    stats_box = stats_bar.bounding_box()
+    assert ac_box is not None and stats_box is not None
+    assert ac_box["y"] >= stats_box["y"] + stats_box["height"]
 
     guess_input.fill("Inc")
     expect(autocomplete).to_be_visible()
@@ -983,6 +992,10 @@ def test_autocomplete_click_fills_without_submitting(page: Page, dev_server):
         ["Inception", "Incendies"]
     )
     expect(autocomplete.locator(".autocomplete-year")).to_have_text(["2010", "2010"])
+    ac_box = autocomplete.bounding_box()
+    stats_box = stats_bar.bounding_box()
+    assert ac_box is not None and stats_box is not None
+    assert ac_box["y"] >= stats_box["y"] + stats_box["height"]
 
     items.first.click()
     expect(guess_input).to_have_value("Inception")
