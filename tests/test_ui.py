@@ -1053,29 +1053,43 @@ def test_autocomplete_diacritics_and_escape(page: Page, dev_server):
 def test_review_progression_and_punctuation(page: Page, dev_server):
     page.goto(dev_server)
     expect(page.locator(".review-text")).to_have_count(1)
+    expect(page.locator(".review-index")).to_have_text(["1 / 3"])
+    expect(page.locator(".review-index").first).to_have_attribute(
+        "aria-label", "Review 1 of 3"
+    )
 
     # Punctuation-only guess does not consume a guess or reveal a review
     page.fill("#guess-input", "!!!")
     page.click("#guess-button")
     expect(page.locator("#guesses-remaining .highlight")).to_have_text("10")
     expect(page.locator(".review-text")).to_have_count(1)
+    expect(page.locator(".review-index")).to_have_text(["1 / 3"])
 
     # Wrong guess reveals review #2
     page.fill("#guess-input", "The Dark Knight")
     page.click("#guess-button")
     expect(page.locator(".review-text")).to_have_count(2)
     expect(page.locator(".review-text").nth(1)).to_have_text("Second review clue.")
+    expect(page.locator(".review-index")).to_have_text(["1 / 3", "2 / 3"])
+    expect(page.locator(".review-index").nth(1)).to_have_attribute(
+        "aria-label", "Review 2 of 3"
+    )
 
     # Second wrong guess reveals review #3 (the final review)
     page.fill("#guess-input", "The Matrix")
     page.click("#guess-button")
     expect(page.locator(".review-text")).to_have_count(3)
     expect(page.locator(".review-text").nth(2)).to_have_text("Third review clue.")
+    expect(page.locator(".review-index")).to_have_text(["1 / 3", "2 / 3", "3 / 3"])
+    expect(page.locator(".review-index").nth(2)).to_have_attribute(
+        "aria-label", "Review 3 of 3"
+    )
 
     # Third wrong guess keeps review count at 3 cleanly
     page.fill("#guess-input", "Interstellar")
     page.click("#guess-button")
     expect(page.locator(".review-text")).to_have_count(3)
+    expect(page.locator(".review-index")).to_have_text(["1 / 3", "2 / 3", "3 / 3"])
     expect(page.locator("#guesses-remaining .highlight")).to_have_text("7")
 
     # Empty genres array on target movie omits the genres pill gracefully
@@ -1865,3 +1879,89 @@ def test_shard_prefetch_on_autocomplete_and_optimistic_hydration(
         ]
     )
     expect(page.locator("#share-preview")).to_have_text(expected_grid)
+
+
+def test_review_index_badge_ten_reviews_and_layout(page: Page, dev_server):
+    today_name = date.today().strftime("%A").lower()
+    today_id = (date.today() - date(2026, 4, 10)).days
+    # Provide 12 reviews to also confirm denominator caps at MAX_GUESSES (10)
+    payload = {
+        "movies": {
+            today_name: [
+                {
+                    "id": today_id,
+                    "date": date.today().isoformat(),
+                    "title": "Inception",
+                    "year": 2010,
+                    "genres": ["Action", "Science Fiction"],
+                    "link": "https://letterboxd.com/film/inception/",
+                    "poster": "",
+                    "reviews": [
+                        {
+                            "text": f"Curated clue number {i + 1}.",
+                            "author": (
+                                "VeryLongReviewerUsernameWithoutSpacesForMobileWrapCheck"
+                                if i == 0
+                                else f"Reviewer {i + 1}"
+                            ),
+                        }
+                        for i in range(12)
+                    ],
+                }
+            ]
+        }
+    }
+    page.route(
+        "**/movie_data.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(payload),
+        ),
+    )
+
+    page.goto(dev_server)
+    expect(page.locator(".review-text").first).to_have_text("Curated clue number 1.")
+    expect(page.locator(".review-index")).to_have_text(["1 / 10"])
+    expect(page.locator(".review-index").first).to_have_attribute(
+        "aria-label", "Review 1 of 10"
+    )
+
+    # Subtlety check: index text is smaller and lower-opacity than review quote
+    styles = page.evaluate(
+        """() => {
+            const idx = document.querySelector('.review-index');
+            const text = document.querySelector('.review-text');
+            const is = getComputedStyle(idx);
+            const ts = getComputedStyle(text);
+            return {
+                indexFontSize: parseFloat(is.fontSize),
+                textFontSize: parseFloat(ts.fontSize),
+                indexOpacity: parseFloat(is.opacity),
+            };
+        }"""
+    )
+    assert styles["indexFontSize"] < styles["textFontSize"]
+    assert styles["indexOpacity"] < 1.0
+
+    # Desktop & mobile non-overlap checks
+    for viewport in ({"width": 1280, "height": 720}, {"width": 375, "height": 667}):
+        page.set_viewport_size(viewport)
+        idx_el = page.locator(".review-index").first
+        author_el = page.locator(".review-author").first
+        expect(idx_el).to_be_visible()
+        expect(author_el).to_be_visible()
+        idx_box = idx_el.bounding_box()
+        author_box = author_el.bounding_box()
+        assert idx_box is not None and author_box is not None
+        assert idx_box["x"] + idx_box["width"] <= author_box["x"] + 0.5, (
+            f"Footer elements overlapped at {viewport}: index={idx_box}, author={author_box}"
+        )
+
+    # Advancing reveals 2 / 10
+    page.fill("#guess-input", "The Dark Knight")
+    page.click("#guess-button")
+    expect(page.locator(".review-index")).to_have_text(["1 / 10", "2 / 10"])
+    expect(page.locator(".review-index").nth(1)).to_have_attribute(
+        "aria-label", "Review 2 of 10"
+    )
