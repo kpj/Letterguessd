@@ -3,9 +3,11 @@ import gzip
 import io
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
+import unicodedata
 from contextlib import contextmanager
 
 import requests
@@ -530,6 +532,16 @@ def extract_game_movies(
     return movies
 
 
+def _normalize_title_key(title: str) -> str:
+    """Normalize title for cross-source deduplication (punctuation, dashes, &, diacritics)."""
+    decomposed = unicodedata.normalize("NFD", title)
+    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    replaced = stripped.replace("&", " and ").casefold()
+    alnum = re.sub(r"[^\w\s]", "", replaced)
+    compact = re.sub(r"\s+", " ", alnum).strip()
+    return compact or title.casefold()
+
+
 def merge_catalog_movies(
     primary_movies: list[dict],
     game_movies: list[dict],
@@ -545,7 +557,7 @@ def merge_catalog_movies(
     def _register(movie: dict) -> None:
         merged.append(movie)
         by_id[movie["id"]] = movie
-        title_key = movie["title"].casefold()
+        title_key = _normalize_title_key(movie["title"])
         by_title_year[(title_key, movie["year"])] = movie
         by_title.setdefault(title_key, []).append(movie)
 
@@ -557,7 +569,7 @@ def merge_catalog_movies(
             continue
         movie_id = str(raw.get("id") or "").strip() or f"legacy:{len(merged)}"
         year = parse_year(raw.get("year"))
-        if movie_id in by_id or (title.casefold(), year) in by_title_year:
+        if movie_id in by_id or (_normalize_title_key(title), year) in by_title_year:
             continue
         _register(
             {
@@ -574,7 +586,7 @@ def merge_catalog_movies(
     synthetic_counter = 0
     for game in game_movies:
         title = game["title"]
-        title_key = title.casefold()
+        title_key = _normalize_title_key(title)
         year = game["year"]
         imdb_id = game.get("imdb_id")
 

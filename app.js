@@ -488,6 +488,7 @@
         const sharePreview = document.getElementById('share-preview');
         const endStats = document.getElementById('end-stats');
         const timerCountdownEl = document.getElementById('timer-countdown');
+        const nextMovieTimer = document.getElementById('next-movie-timer');
         const gameIdBadge = document.getElementById('game-id-badge');
         const replayNotice = document.getElementById('replay-notice');
 
@@ -807,7 +808,11 @@
             setInterval(updateTimer, 1000);
         }
 
-        startTimer();
+        if (requestedId === todayId) {
+            startTimer();
+        } else if (nextMovieTimer) {
+            nextMovieTimer.classList.add('hidden');
+        }
 
         function scrollToBottom(el) {
             if (!el) return;
@@ -850,10 +855,11 @@
         function ensureActiveGameTitleInCatalog() {
             // Only append when the broader catalog loaded so a 404 never leaks a 1-item spoiler list.
             if (!gameData || !gameData.title || catalogEntries.length === 0) return;
-            if (findTargetCatalogMatch()) return;
+            const match = findTargetCatalogMatch();
+            if (match && isCorrectGuess(match.title, gameData.title)) return;
 
             makeCatalogEntry(
-                gameData.imdb_id || null,
+                match ? null : (gameData.imdb_id || null),
                 gameData.title,
                 gameData.year,
                 gameData.runtime,
@@ -1176,8 +1182,11 @@
                 const explicitGuessYear = hasExplicitDuplicatePick ? pickedEntry.year : parsedInput.year;
                 const targetYear = parseYear(gameData.year);
 
+                const targetImdbId = typeof gameData.imdb_id === 'string' ? gameData.imdb_id.trim() : '';
+                const sameImdbId = Boolean(targetImdbId && matchedEntry && matchedEntry.id === targetImdbId);
+
                 guessesMade++;
-                if (!isSkip && isCorrectGuess(guess, gameData.title, { guessYear: explicitGuessYear, targetYear })) {
+                if (!isSkip && (sameImdbId || isCorrectGuess(guess, gameData.title, { guessYear: explicitGuessYear, targetYear }))) {
                     guessHistory.push({
                         type: 'correct',
                         title: matchedEntry ? matchedEntry.title : guess

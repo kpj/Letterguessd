@@ -289,6 +289,7 @@ def test_basic_load(page: Page, dev_server):
     expect(page.locator("header h1")).to_have_text("Letterguessd")
     expect(page.locator("header h1")).to_have_attribute("aria-label", "Letterguessd")
     expect(page.locator("#game-id-badge")).to_be_visible()
+    expect(page.locator("#next-movie-timer")).to_be_visible()
     expect(page.locator("#hint-button")).to_have_count(0)
 
 
@@ -302,6 +303,7 @@ def test_multi_day_selection(page: Page, dev_server):
     page.goto(f"{dev_server}/?id={tomorrow_id}")
     expect(page.locator(".review-text").first).to_have_text("There is no spoon.")
     expect(page.locator("#game-id-badge")).to_have_text(f"Game #{tomorrow_id}")
+    expect(page.locator("#next-movie-timer")).to_be_hidden()
     expect(page.locator("#replay-notice")).to_contain_text("Previewing game from")
 
 
@@ -313,6 +315,7 @@ def test_history_load(page: Page, dev_server):
         "Replaying game from Apr 10, 2026"
     )
     expect(page.locator("#game-id-badge")).to_have_text("Game #0")
+    expect(page.locator("#next-movie-timer")).to_be_hidden()
 
 
 def test_guess_interaction(page: Page, dev_server):
@@ -1691,3 +1694,84 @@ def test_autocomplete_year_fallback_highlight_clear_and_enter_submit(
     expect(autocomplete).to_be_hidden()
     expect(page.locator(".guess-card.is-wrong.has-feedback")).to_be_visible()
     expect(page.locator("#guesses-remaining .highlight")).to_have_text("9")
+
+
+def test_alternate_imdb_title_autocomplete_and_win(page: Page, dev_server):
+    today_name = date.today().strftime("%A").lower()
+    today_id = (date.today() - date(2026, 4, 10)).days
+    star_wars_payload = {
+        "movies": {
+            today_name: [
+                {
+                    "id": today_id,
+                    "date": date.today().isoformat(),
+                    "title": "Star Wars",
+                    "year": 1977,
+                    "imdb_id": "tt0076759",
+                    "runtime": 121,
+                    "genres": ["Science Fiction"],
+                    "directors": ["George Lucas"],
+                    "cast": ["Mark Hamill"],
+                    "link": "https://letterboxd.com/film/star-wars/",
+                    "poster": "",
+                    "reviews": [{"text": "A long time ago.", "author": "Fan"}],
+                }
+            ]
+        }
+    }
+    catalog_payload = _serialize_v2_catalog(
+        [
+            {
+                "id": "tt0076759",
+                "title": "Star Wars: Episode IV - A New Hope",
+                "year": 1977,
+                "runtime": 121,
+                "genres": ["Science Fiction"],
+                "directors": ["George Lucas"],
+                "cast": ["Mark Hamill"],
+            }
+        ],
+        shard_count=0,
+    )
+    page.route(
+        "**/movie_data.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(star_wars_payload),
+        ),
+    )
+    page.route(
+        "**/movie_titles.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(catalog_payload),
+        ),
+    )
+
+    page.goto(dev_server)
+    expect(page.locator(".review-text").first).to_have_text("A long time ago.")
+    page.fill("#guess-input", "Star Wars")
+    autocomplete = page.locator("#autocomplete-list")
+    expect(autocomplete).to_be_visible()
+    expect(autocomplete.locator(".autocomplete-title")).to_have_text(
+        ["Star Wars", "Star Wars: Episode IV - A New Hope"]
+    )
+    autocomplete.locator(
+        ".autocomplete-item", has_text="Star Wars: Episode IV - A New Hope"
+    ).click()
+    page.click("#guess-button")
+    expect(page.locator("#end-screen")).to_be_visible()
+    expect(page.locator("#end-title")).to_have_text("Excellent!")
+
+    # Reload and verify picking the Letterboxd title also wins
+    page.goto(dev_server)
+    expect(page.locator(".review-text").first).to_have_text("A long time ago.")
+    page.fill("#guess-input", "Star Wars")
+    autocomplete.locator(
+        ".autocomplete-item", has_text=re.compile(r"^Star Wars1977$")
+    ).click()
+    page.click("#guess-button")
+    expect(page.locator("#end-screen")).to_be_visible()
+    expect(page.locator("#end-title")).to_have_text("Excellent!")

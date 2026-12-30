@@ -835,6 +835,58 @@ def test_merge_catalog_movies_near_year_and_edge_cases(tmp_path):
     assert merged[1]["runtime"] == 100
     assert merged[2]["runtime"] == 110
 
+    # Punctuation, en-dash, and diacritic variants merge into primary entries without duplicates
+    punct_primary = [
+        {"id": "tt1022603", "title": "500 Days of Summer", "year": 2009, "runtime": 95},
+        {
+            "id": "tt1951266",
+            "title": "The Hunger Games: Mockingjay - Part 2",
+            "year": 2015,
+            "runtime": 137,
+        },
+        {
+            "id": "tt0117905",
+            "title": "Comrades: Almost a Love Story",
+            "year": 1996,
+            "runtime": 118,
+        },
+    ]
+    punct_games = [
+        {
+            "imdb_id": None,
+            "slug": "500-days-of-summer",
+            "title": "(500) Days of Summer",
+            "year": 2009,
+            "runtime": None,
+            "genres": ["Romance"],
+            "directors": [],
+            "cast": [],
+        },
+        {
+            "imdb_id": None,
+            "slug": "mockingjay-2",
+            "title": "The Hunger Games: Mockingjay – Part 2",
+            "year": 2015,
+            "runtime": None,
+            "genres": ["Action"],
+            "directors": [],
+            "cast": [],
+        },
+        {
+            "imdb_id": None,
+            "slug": "comrades",
+            "title": "Comrades, Almost a Love Story",
+            "year": 1996,
+            "runtime": None,
+            "genres": ["Drama"],
+            "directors": [],
+            "cast": [],
+        },
+    ]
+    merged_punct = merge_catalog_movies(punct_primary, punct_games)
+    assert [m["id"] for m in merged_punct] == ["tt1022603", "tt1951266", "tt0117905"]
+    assert [m["genres"] for m in merged_punct] == [["Romance"], ["Action"], ["Drama"]]
+
 
 def test_load_existing_catalog_corrupt_and_malformed_inputs(tmp_path):
     bad_catalog = tmp_path / "bad.json"
