@@ -395,7 +395,6 @@ test('buildShareGrid renders Wordle-style multi-row grid', () => {
             },
         },
         { type: 'wrong', feedback: null },
-        { type: 'skip' },
         { type: 'correct' },
     ]);
     assert.equal(
@@ -404,7 +403,6 @@ test('buildShareGrid renders Wordle-style multi-row grid', () => {
             SHARE_GRID_HEADER,
             '🟨🟨⬛🟩⬛',
             '⬛⬛⬛⬛⬛',
-            '⏭️⬛⬛⬛⬛',
             '🟩🟩🟩🟩🟩',
         ].join('\n'),
     );

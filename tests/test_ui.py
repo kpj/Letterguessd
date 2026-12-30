@@ -300,6 +300,8 @@ def test_basic_load(page: Page, dev_server):
     expect(page.locator("#game-id-badge")).to_be_visible()
     expect(page.locator("#next-movie-timer")).to_be_visible()
     expect(page.locator("#hint-button")).to_have_count(0)
+    expect(page.locator("#skip-button")).to_have_count(0)
+    expect(page.locator("#guess-prompt")).to_have_count(0)
 
 
 def test_multi_day_selection(page: Page, dev_server):
@@ -543,7 +545,6 @@ def test_slow_catalog_load_waits_for_feedback(page: Page, dev_server):
     page.click("#guess-button")
 
     expect(page.locator("#guess-button")).to_be_disabled()
-    expect(page.locator("#skip-button")).to_be_disabled()
     expect(page.locator(".guess-card")).to_have_count(0)
 
     # Attempt a concurrent submission while isSubmittingGuess is locked — must be ignored
@@ -616,12 +617,6 @@ def test_legacy_v1_catalog_and_missing_shard_graceful(page: Page, dev_server):
     expect(card.locator('.feedback-pill[data-attr="year"]')).to_be_visible()
     expect(card.locator('.feedback-pill[data-attr="genres"]')).to_be_visible()
     expect(card.locator('.feedback-pill[data-attr="runtime"]')).to_be_visible()
-
-
-def test_skip_interaction(page: Page, dev_server):
-    page.goto(dev_server)
-    page.click("#skip-button")
-    expect(page.locator(".guess-card.is-skip")).to_be_visible()
 
 
 def test_guess_matching_robustness(page: Page, dev_server):
@@ -884,7 +879,7 @@ def test_xss_escaped_in_catalog_and_feedback_cards(page: Page, dev_server):
     ) == [None, None, None, None]
 
 
-def test_loss_and_last_guess_disabled_buttons(page: Page, dev_server):
+def test_loss_and_share_output(page: Page, dev_server):
     page.add_init_script(
         """
         window.__copied = null;
@@ -912,12 +907,6 @@ def test_loss_and_last_guess_disabled_buttons(page: Page, dev_server):
         page.click("#guess-button")
 
     expect(page.locator("#guesses-remaining .highlight")).to_have_text("1")
-    expect(page.locator("#skip-button")).to_be_disabled()
-    expect(page.locator("#guess-prompt")).to_be_visible()
-    expect(page.locator("#guess-prompt")).to_contain_text("Final guess")
-    expect(page.locator("#guess-input")).to_have_attribute(
-        "placeholder", re.compile("Final guess")
-    )
 
     page.fill("#guess-input", "Wrong Movie")
     page.click("#guess-button")
@@ -970,6 +959,7 @@ def test_help_modal_accessibility_and_escape(page: Page, dev_server):
     page.click("#help-button")
     expect(modal).to_be_visible()
     expect(modal).to_contain_text("Shared Cast")
+    expect(modal).not_to_contain_text("Next review")
     page.keyboard.press("Escape")
     expect(modal).to_be_hidden()
 
@@ -1076,13 +1066,17 @@ def test_review_progression_and_punctuation(page: Page, dev_server):
     expect(page.locator(".review-text")).to_have_count(2)
     expect(page.locator(".review-text").nth(1)).to_have_text("Second review clue.")
 
-    # Skip reveals review #3 (the final review) and prompts user to guess
-    page.click("#skip-button")
+    # Second wrong guess reveals review #3 (the final review)
+    page.fill("#guess-input", "The Matrix")
+    page.click("#guess-button")
     expect(page.locator(".review-text")).to_have_count(3)
     expect(page.locator(".review-text").nth(2)).to_have_text("Third review clue.")
-    expect(page.locator("#skip-button")).to_be_disabled()
-    expect(page.locator("#guess-prompt")).to_be_visible()
-    expect(page.locator("#guess-prompt")).to_contain_text("No more reviews")
+
+    # Third wrong guess keeps review count at 3 cleanly
+    page.fill("#guess-input", "Interstellar")
+    page.click("#guess-button")
+    expect(page.locator(".review-text")).to_have_count(3)
+    expect(page.locator("#guesses-remaining .highlight")).to_have_text("7")
 
     # Empty genres array on target movie omits the genres pill gracefully
     today_name = date.today().strftime("%A").lower()
@@ -1144,8 +1138,9 @@ def test_share_output_clipboard_and_mobile_abort(page: Page, browser, dev_server
     page.click("#guess-button")
     expect(page.locator(".guess-card.is-wrong.has-feedback")).to_be_visible()
 
-    page.click("#skip-button")
-    expect(page.locator(".guess-card.is-skip")).to_be_visible()
+    page.fill("#guess-input", "Wrong Movie")
+    page.click("#guess-button")
+    expect(page.locator(".guess-card.is-wrong:not(.has-feedback)")).to_be_visible()
 
     page.fill("#guess-input", "Inception")
     page.click("#guess-button")
@@ -1155,7 +1150,7 @@ def test_share_output_clipboard_and_mobile_abort(page: Page, browser, dev_server
         [
             SHARE_HEADER,
             "🟨🟨🟩🟩🟩",
-            "⏭️⬛⬛⬛⬛",
+            "⬛⬛⬛⬛⬛",
             "🟩🟩🟩🟩🟩",
         ]
     )
