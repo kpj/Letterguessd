@@ -1,14 +1,23 @@
 import gzip
 import json
+import subprocess
 
 import pytest
 
 from build_titles import (
+    DEFAULT_SHARD_COUNT,
     build_titles_catalog,
+    extract_game_movies,
     extract_game_titles,
+    extract_imdb_movies,
     extract_imdb_titles,
+    load_existing_catalog,
+    load_existing_titles,
     load_votes,
+    merge_catalog_movies,
     merge_titles,
+    normalize_genre_name,
+    shard_index_for_id,
 )
 
 
@@ -16,6 +25,34 @@ def _write_tsv_gz(path, rows: list[str]):
     with gzip.open(path, "wt", encoding="utf-8") as f:
         for row in rows:
             f.write(row + "\n")
+
+
+def test_python_js_shard_index_parity():
+    ids = [
+        "tt1375666",
+        "tt0816692",
+        "tt0087182",
+        "tt1160419",
+        "game:custom-obscure-film",
+        "game:0",
+        "legacy:42",
+        "tt99999999",
+    ]
+    script = (
+        "const { shardIndexForId } = require('./app.js');"
+        f"const ids = {json.dumps(ids)};"
+        f"console.log(JSON.stringify(ids.map(id => shardIndexForId(id, {DEFAULT_SHARD_COUNT}))));"
+    )
+    proc = subprocess.run(
+        ["node", "-e", script],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    js_shards = json.loads(proc.stdout)
+    py_shards = [shard_index_for_id(mid, DEFAULT_SHARD_COUNT) for mid in ids]
+    assert js_shards == py_shards
+    assert all(0 <= s < DEFAULT_SHARD_COUNT for s in py_shards)
 
 
 def test_load_votes_filters_min_votes(tmp_path):
@@ -35,20 +72,29 @@ def test_load_votes_filters_min_votes(tmp_path):
     assert votes == {"tt0000001": 10000, "tt0000003": 500}
 
 
-def test_extract_imdb_titles_filters_sorts_and_deduplicates(tmp_path):
+def test_normalize_genre_name():
+    assert normalize_genre_name("Sci-Fi") == "Science Fiction"
+    assert normalize_genre_name("Musical") == "Music"
+    assert normalize_genre_name("  Drama ") == "Drama"
+    assert normalize_genre_name(r"\N") == ""
+    assert normalize_genre_name("") == ""
+
+
+def test_extract_imdb_movies_preserves_remakes_and_normalizes_genres(tmp_path):
     basics = tmp_path / "title.basics.tsv.gz"
     _write_tsv_gz(
         basics,
         [
             "tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres",
-            "tt0000001\tmovie\tInception\tInception\t0\t2010\t\\N\t148\tAction",
+            "tt0000001\tmovie\tInception\tInception\t0\t2010\t\\N\t148\tAction,Sci-Fi",
             "tt0000002\ttvSeries\tBreaking Bad\tBreaking Bad\t0\t2008\t2013\t49\tDrama",
             "tt0000003\tmovie\tAdult Film\tAdult Film\t1\t2020\t\\N\t90\tAdult",
             "tt0000004\ttvMovie\tNormal Heart\tNormal Heart\t0\t2014\t\\N\t132\tDrama",
             "tt0000005\tmovie\tinception\tinception\t0\t2020\t\\N\t95\tDrama",
             "tt0000006\tmovie\t\\N\tUnknown\t0\t2010\t\\N\t90\tDrama",
             "tt0000007\tshort\tShort Film\tShort Film\t0\t2019\t\\N\t10\tDrama",
-            "tt0000008\tmovie\tParasite\tGisaengchung\t0\t2019\t\\N\t132\tThriller",
+            "tt0000008\tmovie\tParasite\tGisaengchung\t0\t2019\t\\N\t132\tThriller,Musical",
+            "tt0000009\tmovie\tInception\tInception\t0\t2010\t\\N\t148\tDrama",  # same (title, year) -> deduped
         ],
     )
     votes_by_id = {
@@ -60,23 +106,53 @@ def test_extract_imdb_titles_filters_sorts_and_deduplicates(tmp_path):
         "tt0000006": 200000,
         "tt0000007": 500000,
         "tt0000008": 1000000,
+        "tt0000009": 1000,
     }
 
     titles = extract_imdb_titles(str(basics), votes_by_id, limit=2)
     assert titles == ["Inception", "Parasite"]
 
-    all_titles = extract_imdb_titles(str(basics), votes_by_id, limit=10)
-    assert all_titles == ["Inception", "Parasite", "Normal Heart"]
+    movies = extract_imdb_movies(str(basics), votes_by_id, limit=10)
+    assert [m["id"] for m in movies] == [
+        "tt0000001",
+        "tt0000008",
+        "tt0000005",
+        "tt0000004",
+    ]
+    assert movies[0]["genres"] == ["Action", "Science Fiction"]
+    assert movies[0]["runtime"] == 148
+    assert movies[1]["genres"] == ["Thriller", "Music"]
 
 
-def test_extract_game_titles_and_merge(tmp_path):
+def test_extract_game_movies_and_merge_backfill(tmp_path):
     movie_data = tmp_path / "movie_data.json"
     movie_data.write_text(
         json.dumps(
             {
                 "movies": {
-                    "monday": [{"title": "The Debut"}],
-                    "tuesday": [{"title": "Inception"}],
+                    "monday": [
+                        {
+                            "slug": "the-debut",
+                            "title": "The Debut",
+                            "year": 2026,
+                            "runtime": 102,
+                            "genres": ["Drama", "Brutal, violent prison drama"],
+                            "directors": ["Jane Doe"],
+                            "cast": ["Star A"],
+                        }
+                    ],
+                    "tuesday": [
+                        {
+                            "slug": "inception",
+                            "title": "Inception",
+                            "year": 2010,
+                            "runtime": 148,
+                            "imdb_id": "tt1375666",
+                            "genres": ["Action", "Sci-Fi"],
+                            "directors": ["Christopher Nolan"],
+                            "cast": ["Leo", "Tom Hardy"],
+                        }
+                    ],
                 }
             }
         ),
@@ -87,9 +163,9 @@ def test_extract_game_titles_and_merge(tmp_path):
         json.dumps(
             {
                 "games": [
-                    {"title": "Pyaasa"},
+                    {"title": "Pyaasa", "year": 1957, "slug": "pyaasa"},
                     {"title": "  "},
-                    {"title": "inception"},
+                    {"title": "inception", "year": 2010},
                 ]
             }
         ),
@@ -99,60 +175,191 @@ def test_extract_game_titles_and_merge(tmp_path):
     game_titles = extract_game_titles(str(movie_data), str(history))
     assert game_titles == ["The Debut", "Inception", "Pyaasa", "inception"]
 
-    merged = merge_titles(["Inception", "The Matrix"], game_titles)
-    assert merged == ["Inception", "The Matrix", "The Debut", "Pyaasa"]
+    game_movies = extract_game_movies(str(movie_data), str(history))
+    assert game_movies[0]["genres"] == ["Drama"]  # verbose theme filtered
+
+    primary = [
+        {
+            "id": "tt1375666",
+            "title": "Inception",
+            "year": 2010,
+            "runtime": None,
+            "genres": [],
+            "directors": [],
+            "cast": ["Leo", "Joseph Gordon-Levitt"],
+        }
+    ]
+    merged = merge_catalog_movies(primary, game_movies)
+    assert [m["title"] for m in merged] == ["Inception", "The Debut", "Pyaasa"]
+    assert merged[0]["runtime"] == 148
+    assert merged[0]["genres"] == ["Action", "Science Fiction"]
+    assert merged[0]["directors"] == ["Christopher Nolan"]
+    assert merged[0]["cast"] == ["Leo", "Joseph Gordon-Levitt", "Tom Hardy"]
+    assert merged[1]["id"] == "game:the-debut"
+
+    merged_titles = merge_titles(["Inception", "The Matrix"], game_titles)
+    assert merged_titles == ["Inception", "The Matrix", "The Debut", "Pyaasa"]
 
 
-def test_build_titles_catalog_end_to_end(tmp_path):
+def test_build_titles_catalog_full_5_tsv_pipeline(tmp_path):
     ratings = tmp_path / "title.ratings.tsv.gz"
     basics = tmp_path / "title.basics.tsv.gz"
+    crew = tmp_path / "title.crew.tsv.gz"
+    principals = tmp_path / "title.principals.tsv.gz"
+    names = tmp_path / "name.basics.tsv.gz"
     movie_data = tmp_path / "movie_data.json"
     history = tmp_path / "history.json"
     output = tmp_path / "movie_titles.json"
+    meta_dir = tmp_path / "movie_meta"
 
     _write_tsv_gz(
         ratings,
         [
             "tconst\taverageRating\tnumVotes",
-            "tt0000001\t8.8\t2500",
-            "tt0000002\t8.7\t2000",
+            "tt1375666\t8.8\t2500000",
+            "tt0816692\t8.7\t2100000",
+            "tt1160419\t8.0\t900000",
+            "tt0087182\t6.3\t180000",
         ],
     )
     _write_tsv_gz(
         basics,
         [
             "tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres",
-            "tt0000001\tmovie\tInception\tInception\t0\t2010\t\\N\t148\tAction",
-            "tt0000002\tmovie\tThe Matrix\tThe Matrix\t0\t1999\t\\N\t136\tSci-Fi",
+            "tt1375666\tmovie\tInception\tInception\t0\t2010\t\\N\t148\tAction,Sci-Fi",
+            "tt0816692\tmovie\tInterstellar\tInterstellar\t0\t2014\t\\N\t169\tAdventure,Sci-Fi",
+            "tt1160419\tmovie\tDune\tDune\t0\t2021\t\\N\t155\tAdventure,Sci-Fi",
+            "tt0087182\tmovie\tDune\tDune\t0\t1984\t\\N\t137\tAdventure,Sci-Fi",
         ],
     )
+    _write_tsv_gz(
+        crew,
+        [
+            "tconst\tdirectors\twriters",
+            "tt1375666\tnm0634240\tnm0634240",
+            "tt0816692\tnm0634240\tnm0634240",
+            "tt1160419\tnm0898288\t\\N",
+            "tt0087182\tnm0000186\t\\N",
+        ],
+    )
+    cast_rows = [
+        "tconst\tordering\tnconst\tcategory\tjob\tcharacters",
+        "tt1375666\t2\tnm0330687\tactor\t\\N\tArthur",
+        "tt1375666\t1\tnm0000138\tactor\t\\N\tCobb",
+        "tt1375666\t3\tnm0000001\tcomposer\t\\N\t\\N",  # ignored non-actor
+    ]
+    # Add 12 actors to Interstellar to verify ordering and top-10 cap
+    for i in range(1, 13):
+        cast_rows.append(f"tt0816692\t{13 - i}\tnm90000{i:02d}\tactor\t\\N\tRole {i}")
+    _write_tsv_gz(principals, cast_rows)
+
+    name_rows = [
+        "nconst\tprimaryName",
+        "nm0634240\tChristopher Nolan",
+        "nm0898288\tDenis Villeneuve",
+        "nm0000186\tDavid Lynch",
+        "nm0000138\tLeonardo DiCaprio",
+        "nm0330687\tJoseph Gordon-Levitt",
+    ]
+    for i in range(1, 13):
+        name_rows.append(f"nm90000{i:02d}\tActor {i}")
+    _write_tsv_gz(names, name_rows)
+
     movie_data.write_text(
-        json.dumps({"movies": {"monday": [{"title": "Obscure Pick"}]}}),
+        json.dumps(
+            {
+                "movies": {
+                    "monday": [
+                        {
+                            "slug": "obscure-pick",
+                            "title": "Obscure Pick",
+                            "year": 2025,
+                            "runtime": 98,
+                            "genres": ["Mystery"],
+                            "directors": ["Auteur"],
+                            "cast": ["Lead Actor"],
+                        }
+                    ]
+                }
+            }
+        ),
         encoding="utf-8",
     )
     history.write_text(
-        json.dumps({"games": [{"title": "Amélie"}]}),
+        json.dumps({"games": [{"title": "Amélie", "year": 2001, "slug": "amelie"}]}),
         encoding="utf-8",
     )
 
     titles = build_titles_catalog(
         output_path=str(output),
+        meta_dir=str(meta_dir),
+        shard_count=8,
         limit=10,
         min_votes=500,
         movie_data_path=str(movie_data),
         history_path=str(history),
         basics_source=str(basics),
         ratings_source=str(ratings),
+        crew_source=str(crew),
+        principals_source=str(principals),
+        names_source=str(names),
     )
 
-    assert titles == ["Inception", "The Matrix", "Obscure Pick", "Amélie"]
-    data = json.loads(output.read_text(encoding="utf-8"))
-    assert data == {"titles": ["Inception", "The Matrix", "Obscure Pick", "Amélie"]}
+    assert titles == [
+        "Inception",
+        "Interstellar",
+        "Dune",
+        "Dune",
+        "Obscure Pick",
+        "Amélie",
+    ]
+
+    catalog = json.loads(output.read_text(encoding="utf-8"))
+    assert catalog["v"] == 2
+    assert catalog["shards"] == 8
+    assert "Science Fiction" in catalog["genres"]
+    assert "Sci-Fi" not in catalog["genres"]
+    assert len(list(meta_dir.glob("*.json"))) == 8
+    assert list(tmp_path.glob("*.tmp")) == []
+    assert list(tmp_path.glob(".movie_meta_*")) == []
+
+    # Verify round-trip load through load_existing_catalog
+    loaded = load_existing_catalog(str(output), meta_dir=str(meta_dir))
+    by_id = {m["id"]: m for m in loaded}
+    assert by_id["tt1375666"]["directors"] == ["Christopher Nolan"]
+    assert by_id["tt1375666"]["cast"] == [
+        "Leonardo DiCaprio",
+        "Joseph Gordon-Levitt",
+    ]
+    assert len(by_id["tt0816692"]["cast"]) == 10
+    assert by_id["tt0816692"]["cast"][0] == "Actor 12"  # ordering=1
+    assert by_id["tt1160419"]["year"] == 2021
+    assert by_id["tt0087182"]["year"] == 1984
+    assert by_id["game:obscure-pick"]["directors"] == ["Auteur"]
+    assert by_id["game:obscure-pick"]["cast"] == ["Lead Actor"]
 
 
-def test_build_titles_catalog_fallback_on_failure(mocker, tmp_path):
+def test_build_titles_catalog_fallback_on_failure_v2_and_legacy(mocker, tmp_path):
+    # v2 cache fallback preserves metadata and shards
     output = tmp_path / "movie_titles.json"
-    output.write_text(json.dumps({"titles": ["Cached Movie"]}), encoding="utf-8")
+    meta_dir = tmp_path / "movie_meta"
+    output.write_text(
+        json.dumps(
+            {
+                "v": 2,
+                "shards": 4,
+                "genres": ["Drama"],
+                "movies": [["tt0000001", "Cached Movie", 2020, 110, [0]]],
+            }
+        ),
+        encoding="utf-8",
+    )
+    meta_dir.mkdir()
+    shard_idx = shard_index_for_id("tt0000001", 4)
+    (meta_dir / f"{shard_idx:02x}.json").write_text(
+        json.dumps({"p": ["Dir One", "Act One"], "m": {"tt0000001": [[0], [1]]}}),
+        encoding="utf-8",
+    )
     movie_data = tmp_path / "movie_data.json"
     movie_data.write_text(
         json.dumps({"movies": {"monday": [{"title": "New Daily Movie"}]}}),
@@ -160,22 +367,38 @@ def test_build_titles_catalog_fallback_on_failure(mocker, tmp_path):
     )
 
     mocker.patch(
-        "build_titles._fetch_imdb_titles_with_retry",
+        "build_titles._fetch_imdb_catalog_with_retry",
         side_effect=RuntimeError("network down"),
     )
 
     titles = build_titles_catalog(
         output_path=str(output),
+        meta_dir=str(meta_dir),
+        shard_count=4,
         movie_data_path=str(movie_data),
         history_path=str(tmp_path / "missing_history.json"),
     )
     assert titles == ["Cached Movie", "New Daily Movie"]
+    reloaded = load_existing_catalog(str(output), meta_dir=str(meta_dir))
+    assert reloaded[0]["directors"] == ["Dir One"]
+    assert reloaded[0]["cast"] == ["Act One"]
+
+    # Legacy v1 cache fallback
+    legacy_out = tmp_path / "legacy.json"
+    legacy_out.write_text(json.dumps({"titles": ["Old Cached"]}), encoding="utf-8")
+    legacy_titles = build_titles_catalog(
+        output_path=str(legacy_out),
+        meta_dir=str(tmp_path / "legacy_meta"),
+        movie_data_path=str(movie_data),
+        history_path=str(tmp_path / "missing_history.json"),
+    )
+    assert legacy_titles == ["Old Cached", "New Daily Movie"]
 
 
 def test_build_titles_catalog_raises_without_cache(mocker, tmp_path):
     output = tmp_path / "missing_titles.json"
     mocker.patch(
-        "build_titles._fetch_imdb_titles_with_retry",
+        "build_titles._fetch_imdb_catalog_with_retry",
         side_effect=RuntimeError("network down"),
     )
 
@@ -220,8 +443,6 @@ def test_fetch_imdb_titles_with_retry_remote_vs_local(mocker):
 
 
 def test_corrupt_game_files_legacy_cache_and_empty_tsv(tmp_path):
-    from build_titles import load_existing_titles
-
     bad_movie_data = tmp_path / "movie_data.json"
     bad_movie_data.write_text("{corrupt", encoding="utf-8")
     bad_history = tmp_path / "history.json"
@@ -261,3 +482,7 @@ def test_corrupt_game_files_legacy_cache_and_empty_tsv(tmp_path):
         history_path=None,
     )
     assert list(tmp_path.glob("*.tmp")) == []
+    saved = json.loads(output.read_text(encoding="utf-8"))
+    assert saved["v"] == 2
+    assert saved["shards"] == 0
+    assert saved["movies"] == [["tt0000001", "Solo", None, None, []]]

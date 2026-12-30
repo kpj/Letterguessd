@@ -10,6 +10,10 @@ from http.server import HTTPServer, SimpleHTTPRequestHandler
 import pytest
 from playwright.sync_api import Page, expect
 
+from build_titles import shard_index_for_id
+
+SHARE_HEADER = "📅🎭⏳🎬👥"
+
 
 @pytest.fixture(autouse=True)
 def fail_on_pageerror(page: Page):
@@ -17,6 +21,55 @@ def fail_on_pageerror(page: Page):
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     yield
     assert not errors, f"Uncaught browser page errors: {errors}"
+
+
+def _write_v2_catalog(root_dir, movies, shard_count=8):
+    genres = []
+    genre_idx = {}
+    rows = []
+    shards = [{"p": [], "m": {}} for _ in range(shard_count)]
+    person_idx = [{} for _ in range(shard_count)]
+
+    def _intern(b_idx, name):
+        m = person_idx[b_idx]
+        if name not in m:
+            m[name] = len(shards[b_idx]["p"])
+            shards[b_idx]["p"].append(name)
+        return m[name]
+
+    for movie in movies:
+        g_idxs = []
+        for g in movie.get("genres", []):
+            if g not in genre_idx:
+                genre_idx[g] = len(genres)
+                genres.append(g)
+            g_idxs.append(genre_idx[g])
+        rows.append(
+            [movie["id"], movie["title"], movie["year"], movie["runtime"], g_idxs]
+        )
+        dirs = movie.get("directors", [])
+        cast = movie.get("cast", [])
+        if dirs or cast:
+            b_idx = shard_index_for_id(movie["id"], shard_count)
+            shards[b_idx]["m"][movie["id"]] = [
+                [_intern(b_idx, n) for n in dirs],
+                [_intern(b_idx, n) for n in cast],
+            ]
+
+    meta_dir = root_dir / "movie_meta"
+    meta_dir.mkdir(exist_ok=True)
+    for idx, shard in enumerate(shards):
+        with open(meta_dir / f"{idx:02x}.json", "w", encoding="utf-8") as f:
+            json.dump(shard, f, ensure_ascii=False)
+
+    catalog = {
+        "v": 2,
+        "shards": shard_count,
+        "genres": genres,
+        "movies": rows,
+    }
+    with open(root_dir / "movie_titles.json", "w", encoding="utf-8") as f:
+        json.dump(catalog, f, ensure_ascii=False)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -38,12 +91,14 @@ def dev_server(tmp_path_factory):
     today_name = today_date.strftime("%A").lower()
     tomorrow_name = tomorrow_date.strftime("%A").lower()
 
+    # Deliberately omit runtime & use Letterboxd's "Science Fiction" and short cast list
+    # so tests verify auto-enrichment from movie_titles.json + movie_meta/ shards!
     today_movie = {
         "title": "Inception",
         "year": "2010",
-        "genres": ["Action", "Sci-Fi"],
+        "genres": ["Action", "Science Fiction"],
         "directors": ["Christopher Nolan"],
-        "cast": ["Leo"],
+        "cast": ["Leonardo DiCaprio"],
         "link": "https://letterboxd.com/film/inception/",
         "poster": "",
         "reviews": [
@@ -56,9 +111,9 @@ def dev_server(tmp_path_factory):
     tomorrow_movie = {
         "title": "The Matrix",
         "year": "1999",
-        "genres": ["Action", "Sci-Fi"],
+        "genres": ["Action", "Science Fiction"],
         "directors": ["The Wachowskis"],
-        "cast": ["Keanu"],
+        "cast": ["Keanu Reeves"],
         "link": "https://letterboxd.com/film/the-matrix/",
         "poster": "",
         "reviews": [{"text": "There is no spoon.", "author": "User 2"}],
@@ -106,7 +161,7 @@ def dev_server(tmp_path_factory):
                 "date": "2026-04-10",
                 "title": "Interstellar",
                 "year": "2014",
-                "genres": ["Adventure", "Sci-Fi"],
+                "genres": ["Adventure", "Science Fiction"],
                 "directors": ["Christopher Nolan"],
                 "cast": ["Matthew McConaughey"],
                 "link": "https://letterboxd.com/film/interstellar/",
@@ -131,22 +186,112 @@ def dev_server(tmp_path_factory):
     with open(tmp_dir / "history.json", "w") as f:
         json.dump(history_data, f)
 
-    # Setup: Create a dummy movie_titles.json catalog for autocomplete
-    titles_data = {
-        "titles": [
-            "Inception",
-            "Incendies",
-            "The Matrix",
-            "The Matrix Reloaded",
-            "The Dark Knight",
-            "Interstellar",
-            "Amélie",
-            "It",
-            "It Follows",
-        ]
-    }
-    with open(tmp_dir / "movie_titles.json", "w", encoding="utf-8") as f:
-        json.dump(titles_data, f, ensure_ascii=False)
+    # Setup: v2 movie catalog + sharded director/cast metadata
+    _write_v2_catalog(
+        tmp_dir,
+        [
+            {
+                "id": "tt1375666",
+                "title": "Inception",
+                "year": 2010,
+                "runtime": 148,
+                "genres": ["Action", "Science Fiction"],
+                "directors": ["Christopher Nolan"],
+                "cast": ["Leonardo DiCaprio", "Tom Hardy", "Cillian Murphy"],
+            },
+            {
+                "id": "tt1255953",
+                "title": "Incendies",
+                "year": 2010,
+                "runtime": 131,
+                "genres": ["Drama", "Mystery"],
+                "directors": ["Denis Villeneuve"],
+                "cast": ["Lubna Azabal"],
+            },
+            {
+                "id": "tt0133093",
+                "title": "The Matrix",
+                "year": 1999,
+                "runtime": 136,
+                "genres": ["Action", "Sci-Fi"],
+                "directors": ["Lana Wachowski", "Lilly Wachowski"],
+                "cast": ["Keanu Reeves", "Laurence Fishburne"],
+            },
+            {
+                "id": "tt0234215",
+                "title": "The Matrix Reloaded",
+                "year": 2003,
+                "runtime": 138,
+                "genres": ["Action", "Sci-Fi"],
+                "directors": ["Lana Wachowski", "Lilly Wachowski"],
+                "cast": ["Keanu Reeves"],
+            },
+            {
+                "id": "tt0468569",
+                "title": "The Dark Knight",
+                "year": 2008,
+                "runtime": 152,
+                "genres": ["Action", "Crime"],
+                "directors": ["Christopher Nolan"],
+                "cast": ["Christian Bale", "Cillian Murphy"],
+            },
+            {
+                "id": "tt0816692",
+                "title": "Interstellar",
+                "year": 2014,
+                "runtime": 169,
+                "genres": ["Adventure", "Sci-Fi"],
+                "directors": ["Christopher Nolan"],
+                "cast": ["Matthew McConaughey", "Anne Hathaway"],
+            },
+            {
+                "id": "tt1160419",
+                "title": "Dune",
+                "year": 2021,
+                "runtime": 155,
+                "genres": ["Adventure", "Science Fiction"],
+                "directors": ["Denis Villeneuve"],
+                "cast": ["Timothée Chalamet"],
+            },
+            {
+                "id": "tt0087182",
+                "title": "Dune",
+                "year": 1984,
+                "runtime": 137,
+                "genres": ["Adventure", "Science Fiction"],
+                "directors": ["David Lynch"],
+                "cast": ["Kyle MacLachlan"],
+            },
+            {
+                "id": "tt0211915",
+                "title": "Amélie",
+                "year": 2001,
+                "runtime": 122,
+                "genres": ["Comedy", "Romance"],
+                "directors": ["Jean-Pierre Jeunet"],
+                "cast": ["Audrey Tautou"],
+            },
+            {
+                "id": "tt1396484",
+                "title": "It",
+                "year": 2017,
+                "runtime": 135,
+                "genres": ["Horror"],
+                "directors": ["Andy Muschietti"],
+                "cast": ["Bill Skarsgård"],
+            },
+            {
+                "id": "tt3235888",
+                "title": "It Follows",
+                "year": 2014,
+                "runtime": 100,
+                "genres": ["Horror", "Mystery"],
+                "directors": ["David Robert Mitchell"],
+                "cast": ["Maika Monroe"],
+            },
+        ],
+        shard_count=8,
+    )
 
     # Configure the handler to serve from the temp directory
     handler = functools.partial(SimpleHTTPRequestHandler, directory=str(tmp_dir))
@@ -203,8 +348,164 @@ def test_guess_interaction(page: Page, dev_server):
     page.fill("#guess-input", "The Dark Knight")
     page.click("#guess-button")
 
-    expect(page.locator(".guess-card.is-wrong")).to_be_visible()
+    expect(page.locator(".guess-card.is-wrong.has-feedback")).to_be_visible()
     expect(page.locator("#guesses-remaining .highlight")).to_have_text("9")
+
+
+def test_attribute_feedback_pills_and_target_enrichment(page: Page, dev_server):
+    page.goto(dev_server)
+    # Wait for catalog load so target movie metadata (runtime + extra cast) is ready
+    expect(page.locator(".review-text").first).to_have_text("A dream within a dream.")
+    page.fill("#guess-input", "The Dark Knight")
+    expect(page.locator("#autocomplete-list")).to_be_visible()
+    page.locator(".autocomplete-item", has_text="The Dark Knight").click()
+    page.click("#guess-button")
+
+    card = page.locator(".guess-card.is-wrong.has-feedback").first
+    expect(card).to_be_visible()
+    expect(card.locator(".guess-title")).to_have_text("The Dark Knight")
+
+    # Target: Inception (2010, 148m, Action/Science Fiction, Nolan, DiCaprio/Hardy/Cillian Murphy)
+    # Guess:  The Dark Knight (2008, 152m, Action/Crime, Nolan, Christian Bale/Cillian Murphy)
+    year_pill = card.locator('.feedback-pill[data-attr="year"]')
+    expect(year_pill).to_have_class(re.compile("is-close"))
+    expect(year_pill).to_contain_text("2008")
+    expect(year_pill).to_contain_text("↑ Newer")
+
+    genre_pill = card.locator('.feedback-pill[data-attr="genres"]')
+    expect(genre_pill).to_have_class(re.compile("is-close"))
+    expect(genre_pill.locator(".genre-chip.is-exact")).to_have_text(["Action"])
+    expect(genre_pill.locator(".genre-chip.is-miss")).to_have_text(["Crime"])
+
+    # Runtime works even though movie_data.json omitted runtime for Inception!
+    runtime_pill = card.locator('.feedback-pill[data-attr="runtime"]')
+    expect(runtime_pill).to_have_class(re.compile("is-exact"))
+    expect(runtime_pill).to_contain_text("152m")
+    expect(runtime_pill).to_contain_text("↓ Shorter")
+
+    director_pill = card.locator('.feedback-pill[data-attr="director"]')
+    expect(director_pill).to_have_class(re.compile("is-exact"))
+    expect(director_pill).to_contain_text("Christopher Nolan")
+
+    # Shared cast matches Cillian Murphy discovered from target's metadata shard!
+    cast_pill = card.locator('.feedback-pill[data-attr="cast"]')
+    expect(cast_pill).to_have_class(re.compile("is-exact"))
+    expect(cast_pill).to_contain_text("Cillian Murphy")
+
+    # Also test Sci-Fi alias matching Science Fiction via The Matrix (1999)
+    page.fill("#guess-input", "The Matrix")
+    page.locator(".autocomplete-item", has_text=re.compile(r"^The Matrix1999$")).click()
+    page.click("#guess-button")
+
+    matrix_card = page.locator(".guess-card.is-wrong.has-feedback").nth(1)
+    expect(matrix_card.locator('.feedback-pill[data-attr="genres"]')).to_have_class(
+        re.compile("is-exact")
+    )
+    expect(matrix_card.locator('.feedback-pill[data-attr="year"]')).to_have_class(
+        re.compile("is-miss")
+    )
+    expect(matrix_card.locator('.feedback-pill[data-attr="director"]')).to_have_class(
+        re.compile("is-miss")
+    )
+    expect(matrix_card.locator('.feedback-pill[data-attr="cast"]')).to_have_class(
+        re.compile("is-miss")
+    )
+    expect(matrix_card.locator('.feedback-pill[data-attr="cast"]')).to_contain_text(
+        "No match"
+    )
+
+
+def test_remake_disambiguation_in_autocomplete_and_guess(page: Page, dev_server):
+    today_name = date.today().strftime("%A").lower()
+    today_id = (date.today() - date(2026, 4, 10)).days
+    dune_payload = {
+        "movies": {
+            today_name: [
+                {
+                    "id": today_id,
+                    "date": date.today().isoformat(),
+                    "title": "Dune",
+                    "year": 2021,
+                    "runtime": 155,
+                    "genres": ["Adventure", "Science Fiction"],
+                    "directors": ["Denis Villeneuve"],
+                    "cast": ["Timothée Chalamet"],
+                    "link": "https://letterboxd.com/film/dune-2021/",
+                    "poster": "",
+                    "reviews": [
+                        {"text": "Sandworms and spice.", "author": "Paul"},
+                        {"text": "Fear is the mind-killer.", "author": "Jessica"},
+                    ],
+                }
+            ]
+        }
+    }
+    page.route(
+        "**/movie_data.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(dune_payload),
+        ),
+    )
+
+    page.goto(dev_server)
+    expect(page.locator(".review-text").first).to_have_text("Sandworms and spice.")
+
+    guess_input = page.locator("#guess-input")
+    autocomplete = page.locator("#autocomplete-list")
+    guess_input.fill("Dune")
+    expect(autocomplete).to_be_visible()
+    expect(autocomplete.locator(".autocomplete-title")).to_have_text(["Dune", "Dune"])
+    expect(autocomplete.locator(".autocomplete-year")).to_have_text(["2021", "1984"])
+
+    # Selecting Dune (1984) must be treated as a WRONG guess with feedback
+    autocomplete.locator(".autocomplete-item", has_text="1984").click()
+    expect(guess_input).to_have_value("Dune (1984)")
+    page.click("#guess-button")
+
+    expect(page.locator("#end-screen")).to_be_hidden()
+    card = page.locator(".guess-card.is-wrong.has-feedback").first
+    expect(card.locator(".guess-title")).to_have_text("Dune (1984)")
+    expect(card.locator('.feedback-pill[data-attr="year"]')).to_contain_text("1984")
+    expect(card.locator('.feedback-pill[data-attr="year"]')).to_contain_text("↑ Newer")
+
+    # Selecting Dune (2021) wins!
+    guess_input.fill("Dune")
+    autocomplete.locator(".autocomplete-item", has_text="2021").click()
+    expect(guess_input).to_have_value("Dune (2021)")
+    page.click("#guess-button")
+    expect(page.locator("#end-screen")).to_be_visible()
+    expect(page.locator("#end-title")).to_have_text("Excellent!")
+
+
+def test_legacy_v1_catalog_and_missing_shard_graceful(page: Page, dev_server):
+    # Legacy v1 catalog loads cleanly without feedback cards
+    page.route(
+        "**/movie_titles.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps({"titles": ["Inception", "The Dark Knight"]}),
+        ),
+    )
+    page.goto(dev_server)
+    page.fill("#guess-input", "The Dark Knight")
+    page.click("#guess-button")
+    expect(page.locator(".guess-card.is-wrong")).to_be_visible()
+    expect(page.locator(".guess-card.has-feedback")).to_have_count(0)
+
+    # v2 catalog with 404 metadata shards still renders Year, Genres, Runtime pills
+    page.unroute("**/movie_titles.json")
+    page.route("**/movie_meta/*.json", lambda route: route.fulfill(status=404))
+    page.goto(dev_server)
+    page.fill("#guess-input", "The Dark Knight")
+    page.click("#guess-button")
+    card = page.locator(".guess-card.is-wrong.has-feedback").first
+    expect(card).to_be_visible()
+    expect(card.locator('.feedback-pill[data-attr="year"]')).to_be_visible()
+    expect(card.locator('.feedback-pill[data-attr="genres"]')).to_be_visible()
+    expect(card.locator('.feedback-pill[data-attr="runtime"]')).to_be_visible()
 
 
 def test_skip_interaction(page: Page, dev_server):
@@ -298,6 +599,89 @@ def test_xss_escaped_in_reviews_and_hints(page: Page, dev_server):
     )
 
 
+def test_xss_escaped_in_catalog_and_feedback_cards(page: Page, dev_server):
+    xss_title = '<img src=x onerror="window.__xss_t=1">'
+    xss_genre = '<img src=x onerror="window.__xss_g=1">'
+    xss_dir = '<img src=x onerror="window.__xss_d=1">'
+    xss_cast = '<img src=x onerror="window.__xss_c=1">'
+    shard_idx = shard_index_for_id("tt9990001", 8)
+
+    today_name = date.today().strftime("%A").lower()
+    today_id = (date.today() - date(2026, 4, 10)).days
+    target_payload = {
+        "movies": {
+            today_name: [
+                {
+                    "id": today_id,
+                    "date": date.today().isoformat(),
+                    "title": "Inception",
+                    "year": 2010,
+                    "runtime": 148,
+                    "genres": ["Action"],
+                    "directors": [xss_dir],
+                    "cast": [xss_cast],
+                    "link": "https://letterboxd.com/film/inception/",
+                    "poster": "",
+                    "reviews": [{"text": "Safe clue.", "author": "Anon"}],
+                }
+            ]
+        }
+    }
+    catalog_payload = {
+        "v": 2,
+        "shards": 8,
+        "genres": [xss_genre],
+        "movies": [["tt9990001", f"Bad {xss_title}", 2009, 145, [0]]],
+    }
+    shard_payload = {
+        "p": [xss_dir, xss_cast],
+        "m": {"tt9990001": [[0], [1]]},
+    }
+
+    page.route(
+        "**/movie_data.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(target_payload),
+        ),
+    )
+    page.route(
+        "**/movie_titles.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(catalog_payload),
+        ),
+    )
+    page.route(
+        f"**/movie_meta/{shard_idx:02x}.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(shard_payload),
+        ),
+    )
+
+    page.goto(dev_server)
+    page.fill("#guess-input", "Bad")
+    expect(page.locator("#autocomplete-list")).to_be_visible()
+    page.locator(".autocomplete-item").first.click()
+    page.click("#guess-button")
+
+    card = page.locator(".guess-card.is-wrong.has-feedback").first
+    expect(card).to_be_visible()
+    expect(card.locator(".guess-title")).to_contain_text(xss_title)
+    expect(card.locator(".genre-chip")).to_contain_text(xss_genre)
+    expect(card.locator('.feedback-pill[data-attr="director"]')).to_contain_text(
+        xss_dir
+    )
+    expect(card.locator('.feedback-pill[data-attr="cast"]')).to_contain_text(xss_cast)
+    assert page.evaluate(
+        "[window.__xss_t, window.__xss_g, window.__xss_d, window.__xss_c]"
+    ) == [None, None, None, None]
+
+
 def test_loss_and_last_guess_disabled_buttons(page: Page, dev_server):
     page.goto(dev_server)
     for _ in range(9):
@@ -348,6 +732,7 @@ def test_help_modal_accessibility_and_escape(page: Page, dev_server):
 
     page.click("#help-button")
     expect(modal).to_be_visible()
+    expect(modal).to_contain_text("Shared Cast")
     page.keyboard.press("Escape")
     expect(modal).to_be_hidden()
 
@@ -366,7 +751,10 @@ def test_autocomplete_click_fills_without_submitting(page: Page, dev_server):
     guess_input.fill("Inc")
     expect(autocomplete).to_be_visible()
     items = autocomplete.locator(".autocomplete-item")
-    expect(items).to_have_text(["Inception", "Incendies"])
+    expect(autocomplete.locator(".autocomplete-title")).to_have_text(
+        ["Inception", "Incendies"]
+    )
+    expect(autocomplete.locator(".autocomplete-year")).to_have_text(["2010", "2010"])
 
     items.first.click()
     expect(guess_input).to_have_value("Inception")
@@ -387,7 +775,8 @@ def test_autocomplete_keyboard_selection(page: Page, dev_server):
     guess_input.fill("mat")
     expect(autocomplete).to_be_visible()
     first_item = autocomplete.locator(".autocomplete-item").first
-    expect(first_item).to_have_text("The Matrix")
+    expect(first_item.locator(".autocomplete-title")).to_have_text("The Matrix")
+    expect(first_item.locator(".autocomplete-year")).to_have_text("1999")
 
     guess_input.press("ArrowDown")
     expect(first_item).to_have_class("autocomplete-item is-active")
@@ -398,7 +787,7 @@ def test_autocomplete_keyboard_selection(page: Page, dev_server):
     expect(page.locator("#guesses-remaining .highlight")).to_have_text("10")
 
     guess_input.press("Enter")
-    expect(page.locator(".guess-card.is-wrong")).to_be_visible()
+    expect(page.locator(".guess-card.is-wrong.has-feedback")).to_be_visible()
     expect(page.locator("#guesses-remaining .highlight")).to_have_text("9")
 
 
@@ -410,7 +799,7 @@ def test_autocomplete_diacritics_and_escape(page: Page, dev_server):
 
     guess_input.fill("amelie")
     expect(autocomplete).to_be_visible()
-    expect(autocomplete.locator(".autocomplete-item")).to_have_text(["Amélie"])
+    expect(autocomplete.locator(".autocomplete-title")).to_have_text(["Amélie"])
 
     guess_input.press("Escape")
     expect(autocomplete).to_be_hidden()
@@ -498,20 +887,33 @@ def test_share_output_clipboard_and_mobile_abort(page: Page, browser, dev_server
     page.goto(dev_server)
     today_id = (date.today() - date(2026, 4, 10)).days
 
-    page.fill("#guess-input", "Wrong Movie")
+    # Guess The Dark Knight -> close year, close genre, exact runtime, exact director, exact shared cast
+    page.fill("#guess-input", "The Dark Knight")
+    page.locator(".autocomplete-item", has_text="The Dark Knight").click()
     page.click("#guess-button")
+    expect(page.locator(".guess-card.is-wrong.has-feedback")).to_be_visible()
+
     page.click("#hint-button")
+
     page.fill("#guess-input", "Inception")
     page.click("#guess-button")
 
     expect(page.locator("#end-screen")).to_be_visible()
+    expected_grid = "\n".join(
+        [
+            SHARE_HEADER,
+            "🟨🟨🟩🟩🟩",
+            "🔍⬛⬛⬛⬛",
+            "🟩🟩🟩🟩🟩",
+        ]
+    )
+    expect(page.locator("#share-preview")).to_have_text(expected_grid)
+
     page.click("#share-button")
     expect(page.locator("#share-toast")).to_be_visible()
 
     expected = (
-        f"Letterguessd #{today_id}: 3/10\n"
-        "🟥🔍🟩⬜⬜⬜⬜⬜⬜⬜\n"
-        f"{dev_server}/?id={today_id}"
+        f"Letterguessd #{today_id}: 3/10\n{expected_grid}\n{dev_server}/?id={today_id}"
     )
     assert page.evaluate("window.__copied") == expected
 
@@ -651,7 +1053,7 @@ def test_autocomplete_ranking_outside_click_wrap_and_active_title_merge(
     expect(page.locator(".review-text").first).to_have_text("Rare gem clue.")
     guess_input.fill("Zzyzx")
     expect(autocomplete).to_be_visible()
-    expect(autocomplete.locator(".autocomplete-item")).to_have_text(
+    expect(autocomplete.locator(".autocomplete-title")).to_have_text(
         ["Zzyzx Obscure Pick"]
     )
 
@@ -664,7 +1066,6 @@ def test_end_to_end_scraper_catalog_to_browser_pipeline(mocker, tmp_path, page: 
     today = date.today()
     today_name = today.strftime("%A").lower()
     weekday_idx = today.weekday()  # Mon=0 .. Sun=6
-    # Anchor target Monday to today's actual week (if Sunday, use Monday of that week via previous Saturday)
     anchor_date = today - timedelta(days=1) if weekday_idx == 6 else today
     mock_date = mocker.patch("scraper.date")
     mock_date.today.return_value = anchor_date
@@ -674,6 +1075,8 @@ def test_end_to_end_scraper_catalog_to_browser_pipeline(mocker, tmp_path, page: 
     m = mock_movie.return_value
     m.title = "Pipeline Feature"
     m.year = 2025
+    m.runtime = 112
+    m.imdb_id = "tt7777777"
     m.genres = [
         {"type": "genre", "name": "Mystery"},
         {"type": "theme", "name": "Spoiler theme"},
@@ -702,12 +1105,14 @@ def test_end_to_end_scraper_catalog_to_browser_pipeline(mocker, tmp_path, page: 
         f.write("tconst\tnumVotes\ntt0000001\t5000\n")
     with gzip.open(basics, "wt", encoding="utf-8") as f:
         f.write(
-            "tconst\ttitleType\tprimaryTitle\tisAdult\n"
-            "tt0000001\tmovie\tOther Catalog Movie\t0\n"
+            "tconst\ttitleType\tprimaryTitle\tisAdult\tstartYear\truntimeMinutes\tgenres\n"
+            "tt0000001\tmovie\tOther Catalog Movie\t0\t2023\t120\tMystery,Drama\n"
         )
 
     build_titles_catalog(
         output_path=str(tmp_path / "movie_titles.json"),
+        meta_dir=str(tmp_path / "movie_meta"),
+        shard_count=4,
         movie_data_path=str(tmp_path / "movie_data.json"),
         history_path=str(tmp_path / "history.json"),
         basics_source=str(basics),
@@ -737,7 +1142,19 @@ def test_end_to_end_scraper_catalog_to_browser_pipeline(mocker, tmp_path, page: 
             "Spoiler theme"
         )
 
-        # Autocomplete finds movie merged from scraper output
+        # Wrong catalog guess shows attribute feedback from scraper -> build_titles pipeline
+        page.fill("#guess-input", "Other Catalog")
+        page.locator(".autocomplete-item", has_text="Other Catalog Movie").click()
+        page.click("#guess-button")
+        fb = page.locator(".guess-card.is-wrong.has-feedback").first
+        expect(fb.locator('.feedback-pill[data-attr="year"]')).to_have_class(
+            re.compile("is-close")
+        )
+        expect(fb.locator('.feedback-pill[data-attr="runtime"]')).to_have_class(
+            re.compile("is-exact")
+        )
+
+        # Autocomplete finds movie merged from scraper output and wins
         page.fill("#guess-input", "Pipeline")
         expect(page.locator("#autocomplete-list")).to_be_visible()
         page.locator(".autocomplete-item", has_text="Pipeline Feature").click()
@@ -745,7 +1162,15 @@ def test_end_to_end_scraper_catalog_to_browser_pipeline(mocker, tmp_path, page: 
 
         expect(page.locator("#end-screen")).to_be_visible()
         expect(page.locator("#movie-title")).to_have_text("Pipeline Feature (2025)")
-        expect(page.locator("#share-preview")).to_have_text("🔍🟩⬜⬜⬜⬜⬜⬜⬜⬜")
+        expected_grid = "\n".join(
+            [
+                SHARE_HEADER,
+                "🔍⬛⬛⬛⬛",
+                "🟨🟨🟩⬛⬛",
+                "🟩🟩🟩🟩🟩",
+            ]
+        )
+        expect(page.locator("#share-preview")).to_have_text(expected_grid)
     finally:
         httpd.shutdown()
         httpd.server_close()

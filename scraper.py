@@ -830,7 +830,23 @@ class MovieProvider:
                 else []
             )
             cast = (
-                [c["name"] for c in m.cast[:5]] if hasattr(m, "cast") and m.cast else []
+                [c["name"] for c in m.cast[:10]]
+                if hasattr(m, "cast") and m.cast
+                else []
+            )
+            raw_runtime = getattr(m, "runtime", None)
+            runtime = (
+                raw_runtime
+                if isinstance(raw_runtime, int)
+                and not isinstance(raw_runtime, bool)
+                and raw_runtime > 0
+                else None
+            )
+            raw_imdb_id = getattr(m, "imdb_id", None)
+            imdb_id = (
+                raw_imdb_id.strip()
+                if isinstance(raw_imdb_id, str) and raw_imdb_id.strip().startswith("tt")
+                else None
             )
 
             if not curator:
@@ -846,7 +862,7 @@ class MovieProvider:
                     reviews,
                     genres=genres,
                     directors=directors,
-                    cast=cast,
+                    cast=cast[:5],
                 )
 
             if not final_reviews:
@@ -855,6 +871,8 @@ class MovieProvider:
             return {
                 "title": title,
                 "year": year,
+                "runtime": runtime,
+                "imdb_id": imdb_id,
                 "genres": genres,
                 "directors": directors,
                 "cast": cast,

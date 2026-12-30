@@ -49,6 +49,10 @@ jobs:
             if git cat-file -e origin/data:movie_titles.json 2>/dev/null; then
               git show origin/data:movie_titles.json > movie_titles.json
             fi
+            if git cat-file -e origin/data:movie_meta 2>/dev/null; then
+              rm -rf movie_meta
+              git archive origin/data movie_meta | tar -x
+            fi
           else
             echo '{"games":[]}' > history.json
           fi
@@ -100,7 +104,16 @@ jobs:
             git -C /tmp/data-branch rm -rf .
           fi
           cp movie_data.json history.json movie_titles.json /tmp/data-branch/
+          rm -rf /tmp/data-branch/movie_meta
+          if [ -d movie_meta ]; then
+            cp -r movie_meta /tmp/data-branch/
+          fi
           git -C /tmp/data-branch add -f movie_data.json history.json movie_titles.json
+          if [ -d /tmp/data-branch/movie_meta ]; then
+            git -C /tmp/data-branch add -A -f movie_meta
+          else
+            git -C /tmp/data-branch add -A movie_meta || true
+          fi
           if git -C /tmp/data-branch diff --cached --quiet; then
             echo "No changes to commit."
           else

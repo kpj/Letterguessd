@@ -4,16 +4,26 @@ const app = require('../app.js');
 
 const {
     MAX_GUESSES,
+    SHARE_GRID_HEADER,
     getGameId,
+    shardIndexForId,
     normalizeTitle,
+    normalizeGenreKey,
+    filterComparableGenres,
+    normalizePersonName,
     stripLeadingArticle,
     extractSequelTokens,
     levenshteinDistance,
     isFuzzyMatch,
     isCorrectGuess,
     buildCatalogEntries,
+    parseCatalogPayload,
+    searchCatalogEntries,
     searchCatalog,
+    resolveCatalogGuess,
+    compareMovieAttributes,
     findHighlightRange,
+    buildShareGrid,
     buildSquares,
 } = app;
 
@@ -50,7 +60,6 @@ test('length-threshold fuzzy matching boundaries', () => {
     assert.equal(isCorrectGuess('Shr', 'Shrek'), false);
 
     // len 9+: min(3, floor(maxLen * 0.2))
-    // "interstellar" len=12 -> maxDist=2
     assert.equal(isCorrectGuess('interstelar', 'Interstellar'), true); // 1 edit
     assert.equal(isCorrectGuess('interstelr', 'Interstellar'), true); // 2 edits
     assert.equal(isCorrectGuess('interstlr', 'Interstellar'), false); // 3 edits
@@ -62,6 +71,19 @@ test('length-threshold fuzzy matching boundaries', () => {
     assert.equal(levenshteinDistance('same', 'same'), 0);
 });
 
+test('remake year disambiguation in isCorrectGuess', () => {
+    // Picking the 1984 remake when target is 2021 must NOT count as correct
+    assert.equal(isCorrectGuess('Dune (1984)', 'Dune', { targetYear: 2021 }), false);
+    assert.equal(isCorrectGuess('Dune', 'Dune', { guessYear: 1984, targetYear: 2021 }), false);
+    // Exact or festival release year (+/- 1 or 2) matches
+    assert.equal(isCorrectGuess('Dune (2021)', 'Dune', { targetYear: 2021 }), true);
+    assert.equal(isCorrectGuess('Dune (2020)', 'Dune', { targetYear: 2021 }), true);
+    assert.equal(isCorrectGuess('Dune (2019)', 'Dune', { targetYear: 2021 }), true);
+    assert.equal(isCorrectGuess('Dune (2018)', 'Dune', { targetYear: 2021 }), false);
+    // Without guess year, plain title still matches
+    assert.equal(isCorrectGuess('Dune', 'Dune', { targetYear: 2021 }), true);
+});
+
 test('article stripping, ampersand, diacritics, unicode, and punctuation-only guesses', () => {
     assert.equal(isCorrectGuess('Matrix', 'The Matrix'), true);
     assert.equal(isCorrectGuess('Matrx', 'The Matrix'), true);
@@ -70,12 +92,10 @@ test('article stripping, ampersand, diacritics, unicode, and punctuation-only gu
     assert.equal(isCorrectGuess('Amelie', 'Amélie'), true);
     assert.equal(isCorrectGuess('wall e', 'WALL·E'), true);
 
-    // Non-Latin titles preserve characters rather than normalizing to ""
     assert.equal(normalizeTitle('千と千尋'), '千と千尋');
     assert.equal(isCorrectGuess('千と千尋', '千と千尋'), true);
     assert.equal(isCorrectGuess('もののけ姫', '千と千尋'), false);
 
-    // Empty / whitespace / punctuation-only never match
     assert.equal(isCorrectGuess('', 'Inception'), false);
     assert.equal(isCorrectGuess('   ', 'Inception'), false);
     assert.equal(isCorrectGuess('!!!', 'Inception'), false);
@@ -153,6 +173,165 @@ test('all-pairs real corpus matching invariant', () => {
     }
 });
 
+test('shardIndexForId is deterministic and bounded', () => {
+    const idx1 = shardIndexForId('tt1375666', 64);
+    const idx2 = shardIndexForId('tt1375666', 64);
+    assert.equal(idx1, idx2);
+    assert.equal(idx1 >= 0 && idx1 < 64, true);
+    assert.equal(shardIndexForId('', 64), 0);
+    assert.equal(shardIndexForId('game:custom-movie', 64) >= 0, true);
+    assert.equal(shardIndexForId('game:custom-movie', 64) < 64, true);
+});
+
+test('genre and person normalization helpers', () => {
+    assert.equal(normalizeGenreKey('Sci-Fi'), 'science fiction');
+    assert.equal(normalizeGenreKey('Science Fiction'), 'science fiction');
+    assert.equal(normalizeGenreKey('Musical'), 'music');
+    assert.equal(normalizeGenreKey('  Drama  '), 'drama');
+
+    assert.deepEqual(
+        filterComparableGenres(['Action', 'Brutal, violent prison drama and revenge', 'Sci-Fi']),
+        ['Action', 'Sci-Fi'],
+    );
+    // Keeps entries if every label is verbose so legacy data isn't wiped completely
+    assert.deepEqual(
+        filterComparableGenres(['Long descriptive theme phrase here']),
+        ['Long descriptive theme phrase here'],
+    );
+
+    assert.equal(normalizePersonName('Denis Villeneuve'), 'denis villeneuve');
+    assert.equal(normalizePersonName('Timothée Chalamet'), 'timothee chalamet');
+    assert.equal(normalizePersonName('Robert Downey Jr.'), 'robert downey jr');
+});
+
+test('parseCatalogPayload supports v2 and legacy v1 formats while preserving remakes', () => {
+    const v2 = parseCatalogPayload({
+        v: 2,
+        shards: 64,
+        genres: ['Adventure', 'Drama', 'Science Fiction'],
+        movies: [
+            ['tt1160419', 'Dune', 2021, 155, [0, 1, 2]],
+            ['tt0087182', 'Dune', 1984, 137, [0, 2]],
+        ],
+    });
+    assert.equal(v2.shardCount, 64);
+    assert.equal(v2.entries.length, 2);
+    assert.equal(v2.entries[0].hasDuplicateTitle, true);
+    assert.equal(v2.entries[1].hasDuplicateTitle, true);
+    assert.deepEqual(v2.entries[0].genres, ['Adventure', 'Drama', 'Science Fiction']);
+    assert.equal(v2.entries[1].year, 1984);
+
+    // Search with trailing year narrows to the right remake
+    const hits1984 = searchCatalogEntries(v2.entries, 'dune 1984', 5);
+    assert.equal(hits1984.length, 1);
+    assert.equal(hits1984[0].id, 'tt0087182');
+
+    // Legacy v1 object and plain array
+    const v1 = parseCatalogPayload({ titles: ['Inception', 'Interstellar'] });
+    assert.equal(v1.shardCount, 0);
+    assert.deepEqual(v1.entries.map(e => e.title), ['Inception', 'Interstellar']);
+    assert.equal(v1.entries[0].hasDuplicateTitle, false);
+
+    const arr = parseCatalogPayload(['Matrix']);
+    assert.equal(arr.shardCount, 0);
+    assert.deepEqual(arr.entries.map(e => e.title), ['Matrix']);
+});
+
+test('resolveCatalogGuess handles selected entry, trailing year, fuzzy, and unmatched text', () => {
+    const { entries } = buildCatalogEntries([
+        { id: 'tt1160419', title: 'Dune', year: 2021, runtime: 155, genres: ['Science Fiction'] },
+        { id: 'tt0087182', title: 'Dune', year: 1984, runtime: 137, genres: ['Science Fiction'] },
+        { id: 'tt1375666', title: 'Inception', year: 2010, runtime: 148, genres: ['Action', 'Sci-Fi'] },
+    ]);
+
+    assert.equal(resolveCatalogGuess('Dune (1984)', entries).id, 'tt0087182');
+    assert.equal(resolveCatalogGuess('Dune', entries).id, 'tt1160419'); // first/most-popular
+    assert.equal(resolveCatalogGuess('Dune (1984)', entries, entries[1]).id, 'tt0087182');
+    assert.equal(resolveCatalogGuess('Incepton', entries).id, 'tt1375666');
+    assert.equal(resolveCatalogGuess('Totally Made Up Film', entries), null);
+});
+
+test('compareMovieAttributes covers exact, close, miss, and unknown states', () => {
+    const target = {
+        title: 'Inception',
+        year: 2010,
+        runtime: 148,
+        genres: ['Action', 'Science Fiction', 'Adventure'],
+        directors: ['Christopher Nolan'],
+        cast: ['Leonardo DiCaprio', 'Joseph Gordon-Levitt', 'Elliot Page', 'Tom Hardy'],
+    };
+
+    // Exact match on Year, Runtime (+/-10), Director, Shared Cast; close on Genres (Sci-Fi == Science Fiction)
+    const exactish = compareMovieAttributes(
+        {
+            year: 2010,
+            runtime: 155,
+            genres: ['Sci-Fi', 'Drama'],
+            directors: ['Christopher Nolan'],
+            cast: ['Tom Hardy', 'Matthew McConaughey'],
+        },
+        target,
+    );
+    assert.equal(exactish.hasAny, true);
+    assert.deepEqual(exactish.year, { status: 'exact', value: 2010, direction: null });
+    assert.deepEqual(exactish.genres, {
+        status: 'close',
+        items: [
+            { name: 'Sci-Fi', matched: true },
+            { name: 'Drama', matched: false },
+        ],
+    });
+    assert.deepEqual(exactish.runtime, { status: 'exact', value: 155, direction: 'lower' });
+    assert.deepEqual(exactish.director, {
+        status: 'exact',
+        items: [{ name: 'Christopher Nolan', matched: true }],
+    });
+    assert.deepEqual(exactish.cast, { status: 'exact', shared: ['Tom Hardy'] });
+
+    // Close year (+4 => higher), close runtime (-21 => higher), exact genre set, co-director partial match
+    const partial = compareMovieAttributes(
+        {
+            year: 2014,
+            runtime: 169,
+            genres: ['Adventure', 'Action', 'Sci-Fi'],
+            directors: ['Christopher Nolan', 'Someone Else'],
+            cast: ['Matthew McConaughey'],
+        },
+        target,
+    );
+    assert.deepEqual(partial.year, { status: 'close', value: 2014, direction: 'lower' });
+    assert.equal(partial.genres.status, 'exact');
+    assert.deepEqual(partial.runtime, { status: 'close', value: 169, direction: 'lower' });
+    assert.equal(partial.director.status, 'close');
+    assert.deepEqual(partial.cast, { status: 'miss', shared: [] });
+
+    // Far misses pointing higher/newer/longer
+    const misses = compareMovieAttributes(
+        {
+            year: 1995,
+            runtime: 95,
+            genres: ['Comedy'],
+            directors: ['Wes Anderson'],
+            cast: ['Bill Murray'],
+        },
+        target,
+    );
+    assert.deepEqual(misses.year, { status: 'miss', value: 1995, direction: 'higher' });
+    assert.equal(misses.genres.status, 'miss');
+    assert.deepEqual(misses.runtime, { status: 'miss', value: 95, direction: 'higher' });
+    assert.equal(misses.director.status, 'miss');
+    assert.equal(misses.cast.status, 'miss');
+
+    // All missing -> hasAny false
+    const empty = compareMovieAttributes({}, {});
+    assert.equal(empty.hasAny, false);
+    assert.equal(empty.year.status, 'unknown');
+    assert.equal(empty.genres.status, 'unknown');
+    assert.equal(empty.runtime.status, 'unknown');
+    assert.equal(empty.director.status, 'unknown');
+    assert.equal(empty.cast.status, 'unknown');
+});
+
 test('searchCatalog ranking precedence and maxResults cap', () => {
     const { entries } = buildCatalogEntries([
         'Superheat',
@@ -167,7 +346,6 @@ test('searchCatalog ranking precedence and maxResults cap', () => {
         'Heaters 4',
     ]);
 
-    // exact (including article-stripped) > prefix > word-start > substring
     const results = searchCatalog(entries, 'heat', 5);
     assert.deepEqual(results, ['The Heat', 'Heat', 'Heat Wave', 'Heaters 1', 'Heaters 2']);
     assert.equal(results.length, 5);
@@ -186,7 +364,44 @@ test('findHighlightRange handles ASCII, diacritics, and non-match', () => {
     assert.equal(findHighlightRange('Inception', '   '), null);
 });
 
-test('buildSquares renders mixed win, skip, and full loss grids', () => {
+test('buildShareGrid renders Wordle-style multi-row grid', () => {
+    const grid = buildShareGrid([
+        {
+            type: 'wrong',
+            feedback: {
+                hasAny: true,
+                year: { status: 'close' },
+                genres: { status: 'close' },
+                runtime: { status: 'miss' },
+                director: { status: 'exact' },
+                cast: { status: 'unknown' },
+            },
+        },
+        { type: 'wrong', feedback: null },
+        { type: 'skip' },
+        { type: 'hint' },
+        { type: 'correct' },
+    ]);
+    assert.equal(
+        grid,
+        [
+            SHARE_GRID_HEADER,
+            '🟨🟨⬛🟩⬛',
+            '⬛⬛⬛⬛⬛',
+            '⏭️⬛⬛⬛⬛',
+            '🔍⬛⬛⬛⬛',
+            '🟩🟩🟩🟩🟩',
+        ].join('\n'),
+    );
+
+    const fullLoss = Array.from({ length: MAX_GUESSES }, () => ({ type: 'wrong', feedback: null }));
+    assert.equal(
+        buildShareGrid(fullLoss),
+        [SHARE_GRID_HEADER, ...Array(MAX_GUESSES).fill('⬛⬛⬛⬛⬛')].join('\n'),
+    );
+});
+
+test('buildSquares renders legacy compact row', () => {
     const mixedWin = [
         { type: 'wrong' },
         { type: 'hint' },
@@ -194,9 +409,6 @@ test('buildSquares renders mixed win, skip, and full loss grids', () => {
         { type: 'correct' },
     ];
     assert.equal(buildSquares(mixedWin, MAX_GUESSES), '🟥🔍🟥🟩⬜⬜⬜⬜⬜⬜');
-
-    const fullLoss = Array.from({ length: MAX_GUESSES }, () => ({ type: 'wrong' }));
-    assert.equal(buildSquares(fullLoss, MAX_GUESSES), '🟥🟥🟥🟥🟥🟥🟥🟥🟥🟥');
 });
 
 test('getGameId handles epoch, day 1, year boundary, and leap day', () => {

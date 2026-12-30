@@ -7,3 +7,4 @@ __pycache__/
 movie_data.json
 history.json
 movie_titles.json
+movie_meta/

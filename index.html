@@ -78,13 +78,16 @@
             <button type="button" class="close-modal" aria-label="Close help">&times;</button>
             <h2 id="help-modal-title">How to Play</h2>
             <div class="help-steps">
-                <p>1. You are shown a <strong>review</strong> from Letterboxd for a randomly selected movie.</p>
-                <p>2. Try to <strong>guess the title</strong> in the input box.</p>
-                <p>3. Use <strong>Next review</strong> to reveal another review at the cost of <strong>1 guess</strong>.
+                <p>1. You are shown a <strong>review</strong> from Letterboxd for the daily movie.</p>
+                <p>2. Pick a movie from the autocomplete list to <strong>guess the title</strong> (you have <strong>10 attempts</strong>).</p>
+                <p>3. Each wrong guess compares <strong>Year</strong>, <strong>Genres</strong>, <strong>Runtime</strong>, <strong>Director</strong>, and <strong>Shared Cast</strong> against the target movie:</p>
+                <p class="help-legend">
+                    <span class="legend-chip is-exact">Green = match</span>
+                    <span class="legend-chip is-close">Yellow = close / partial</span>
+                    <span class="legend-chip is-miss">Gray = miss</span>
                 </p>
-                <p>4. Use <strong>Extra hint</strong> to reveal the year and genre at the cost of <strong>1
-                        guess</strong>.</p>
-                <p>5. You have <strong>10 attempts</strong> to correctly identify the movie!</p>
+                <p class="help-sub">Arrows (<strong>↑ Newer / ↓ Older</strong>, <strong>↑ Longer / ↓ Shorter</strong>) point toward the target movie. Year is close within ±5 years; Runtime matches within ±10 min (close within ±25 min).</p>
+                <p>4. Use <strong>Next review</strong> to reveal another review or <strong>Extra hint</strong> to reveal the year and genre (each costs <strong>1 guess</strong>).</p>
             </div>
             <button id="close-help-btn">Got it!</button>
         </div>

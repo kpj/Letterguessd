@@ -909,6 +909,50 @@ def test_provide_movie_data_filters_themes_from_genres(mocker):
     data = provider.provide_movie_data("inglourious-basterds", curator=None)
     assert data is not None
     assert data["genres"] == ["War", "Drama", "LegacyGenre"]
+    # MagicMock attributes for runtime and imdb_id safely normalize to None
+    assert data["runtime"] is None
+    assert data["imdb_id"] is None
+
+
+def test_provide_movie_data_enriches_runtime_imdb_id_and_top_10_cast(mocker):
+    mocker.patch("scraper.jitter_sleep")
+    mock_movie = mocker.patch("scraper.Movie")
+    m = mock_movie.return_value
+    m.title = "Inception"
+    m.year = 2010
+    m.runtime = 148
+    m.imdb_id = " tt1375666 "
+    m.genres = [{"type": "genre", "name": "Science Fiction"}]
+    m.crew = {"director": [{"name": "Christopher Nolan"}]}
+    m.cast = [{"name": f"Actor {i}"} for i in range(1, 13)]
+    m.poster = "https://example.com/poster.jpg"
+
+    provider = MovieProvider()
+    mocker.patch.object(
+        provider,
+        "fetch_paginated_reviews",
+        return_value=[(f"Clue {i} about the film", f"User {i}") for i in range(12)],
+    )
+    mock_curator = mocker.MagicMock()
+    mock_curator.curate_reviews.return_value = [
+        {"text": f"Clue {i}", "author": f"U{i}"} for i in range(10)
+    ]
+
+    data = provider.provide_movie_data("inception", curator=mock_curator)
+    assert data is not None
+    assert data["runtime"] == 148
+    assert data["imdb_id"] == "tt1375666"
+    assert len(data["cast"]) == 10
+    assert data["cast"][-1] == "Actor 10"
+    # Curator prompt still receives only top 5 billed actors
+    assert len(mock_curator.curate_reviews.call_args.kwargs["cast"]) == 5
+
+    # Invalid runtime/imdb_id values fall back to None
+    m.runtime = True
+    m.imdb_id = "invalid-id"
+    data_invalid = provider.provide_movie_data("inception", curator=None)
+    assert data_invalid["runtime"] is None
+    assert data_invalid["imdb_id"] is None
 
 
 def test_access_denied_propagates(mocker):
