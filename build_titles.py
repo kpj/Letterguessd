@@ -536,7 +536,8 @@ def _normalize_title_key(title: str) -> str:
     """Normalize title for cross-source deduplication (punctuation, dashes, &, diacritics)."""
     decomposed = unicodedata.normalize("NFD", title)
     stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-    replaced = stripped.replace("&", " and ").casefold()
+    spaced = re.sub(r"[-–—·]", " ", stripped)
+    replaced = spaced.replace("&", " and ").casefold()
     alnum = re.sub(r"[^\w\s]", "", replaced)
     compact = re.sub(r"\s+", " ", alnum).strip()
     return compact or title.casefold()

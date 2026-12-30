@@ -75,6 +75,7 @@
         if (!HAS_NON_ASCII.test(title)) {
             return title
                 .replace(/&/g, ' and ')
+                .replace(/-/g, ' ')
                 .toLowerCase()
                 .replace(/[^a-z0-9\s]/g, '')
                 .replace(/\s+/g, ' ')
@@ -84,6 +85,7 @@
             .normalize('NFD')
             .replace(/[\u0300-\u036f]/g, '')
             .replace(/&/g, ' and ')
+            .replace(/[-–—·]/g, ' ')
             .toLowerCase()
             .replace(/[^\p{L}\p{N}\s]/gu, '')
             .replace(/\s+/g, ' ')
@@ -213,6 +215,7 @@
             title: cleaned,
             norm,
             normNoArticle: stripLeadingArticle(norm),
+            normNoSpace: norm.indexOf(' ') === -1 ? norm : norm.replace(/ /g, ''),
             year: parsedYear,
             runtime: parseRuntime(runtime),
             genres: genresPreFiltered ? genres : filterComparableGenres(genres),
@@ -294,6 +297,8 @@
     function rankCatalogEntries(entries, query, yearFilter, maxResults) {
         const q = normalizeTitle(query);
         if (!q || !entries || entries.length === 0) return [];
+        const qNoSpace = q.indexOf(' ') === -1 ? q : q.replace(/ /g, '');
+        const allowNoSpace = qNoSpace.length >= 4;
 
         const exact = [];
         const prefix = [];
@@ -305,9 +310,9 @@
             const entry = entries[i];
             if (yearFilter !== null && entry.year !== yearFilter) continue;
 
-            if (entry.norm === q || entry.normNoArticle === q) {
+            if (entry.norm === q || entry.normNoArticle === q || (allowNoSpace && entry.normNoSpace === qNoSpace)) {
                 if (exact.length < maxResults) exact.push(entry);
-            } else if (entry.norm.startsWith(q) || entry.normNoArticle.startsWith(q)) {
+            } else if (entry.norm.startsWith(q) || entry.normNoArticle.startsWith(q) || (allowNoSpace && entry.normNoSpace.startsWith(qNoSpace))) {
                 if (prefix.length < maxResults) prefix.push(entry);
             } else if (entry.norm.includes(spaceQuery)) {
                 if (wordStart.length < maxResults) wordStart.push(entry);
@@ -455,6 +460,7 @@
             .trim()
             .normalize('NFD')
             .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[-–—·]/g, ' ')
             .toLowerCase();
         if (!cleanQuery) return null;
 
@@ -464,6 +470,7 @@
             const normalizedChar = title[i]
                 .normalize('NFD')
                 .replace(/[\u0300-\u036f]/g, '')
+                .replace(/[-–—·]/g, ' ')
                 .toLowerCase();
             for (let j = 0; j < normalizedChar.length; j++) {
                 mapped += normalizedChar[j];
@@ -864,8 +871,9 @@
 
         if (requestedId === todayId) {
             startTimer();
-        } else if (nextMovieTimer) {
-            nextMovieTimer.classList.add('hidden');
+        } else {
+            if (nextMovieTimer) nextMovieTimer.classList.add('hidden');
+            if (statsBar) statsBar.classList.add('is-replay');
         }
 
         function scrollToBottom(el) {

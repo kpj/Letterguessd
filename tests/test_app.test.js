@@ -524,3 +524,26 @@ test('compareMovieAttributes aliases, diacritics, exact zero-diff runtime, and b
     assert.equal(compareMovieAttributes({ runtime: 123 }, target).runtime.status, 'close');
     assert.equal(compareMovieAttributes({ runtime: 122 }, target).runtime.status, 'miss');
 });
+
+test('hyphen, interpunct, and spaceless autocomplete matching and highlight', () => {
+    const { entries } = buildCatalogEntries([
+        { id: 'tt0910970', title: 'WALL·E', year: 2008 },
+        { id: 'tt0145487', title: 'Spider-Man', year: 2002 },
+        { id: 'tt4633694', title: 'Spider-Man: Into the Spider-Verse', year: 2018 },
+    ]);
+
+    for (const q of ['wall e', 'wall-e', 'walle']) {
+        assert.equal(searchCatalog(entries, q, 5)[0], 'WALL·E', `search: ${q}`);
+        assert.equal(resolveCatalogGuess(q, entries).id, 'tt0910970', `resolve: ${q}`);
+    }
+    for (const q of ['spider man', 'spider-man', 'spiderman']) {
+        const hits = searchCatalog(entries, q, 5);
+        assert.equal(hits[0], 'Spider-Man', `search first: ${q}`);
+        assert.equal(hits.includes('Spider-Man: Into the Spider-Verse'), true, `search verse: ${q}`);
+        assert.equal(resolveCatalogGuess(q, entries).id, 'tt0145487', `resolve: ${q}`);
+    }
+
+    assert.deepEqual(findHighlightRange('WALL·E', 'wall e'), { start: 0, end: 6 });
+    assert.deepEqual(findHighlightRange('WALL·E', 'wall-e'), { start: 0, end: 6 });
+    assert.deepEqual(findHighlightRange('Spider-Man', 'spider man'), { start: 0, end: 10 });
+});

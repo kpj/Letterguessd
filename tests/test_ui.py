@@ -260,6 +260,15 @@ def dev_server(tmp_path_factory):
                 "directors": ["Denis Villeneuve"],
                 "cast": ["Ryan Gosling"],
             },
+            {
+                "id": "tt0910970",
+                "title": "WALL·E",
+                "year": 2008,
+                "runtime": 98,
+                "genres": ["Animation", "Adventure", "Family"],
+                "directors": ["Andrew Stanton"],
+                "cast": ["Ben Burtt"],
+            },
         ],
         shard_count=8,
     )
@@ -1041,6 +1050,11 @@ def test_autocomplete_diacritics_and_escape(page: Page, dev_server):
     guess_input.fill("amelie")
     expect(autocomplete).to_be_visible()
     expect(autocomplete.locator(".autocomplete-title")).to_have_text(["Amélie"])
+
+    guess_input.fill("wall e")
+    expect(autocomplete).to_be_visible()
+    expect(autocomplete.locator(".autocomplete-title")).to_have_text(["WALL·E"])
+    expect(autocomplete.locator(".autocomplete-match").first).to_have_text("WALL·E")
 
     guess_input.press("Escape")
     expect(autocomplete).to_be_hidden()
