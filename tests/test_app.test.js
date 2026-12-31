@@ -5,7 +5,19 @@ const app = require('../app.js');
 const {
     MAX_GUESSES,
     SHARE_GRID_HEADER,
+    FIRST_GAME_ID,
     getGameId,
+    getDateForGameId,
+    getGameIdFromYMD,
+    formatShortDateFromISO,
+    clampCalendarMonth,
+    parseStoredResults,
+    recordFirstResult,
+    updateRecordedGrid,
+    findMovieDataEntry,
+    collectAvailableArchiveGames,
+    buildCalendarMonth,
+    countPlayedAvailable,
     shardIndexForId,
     parseYear,
     parseRuntime,
@@ -544,4 +556,171 @@ test('hyphen, interpunct, and spaceless autocomplete matching and highlight', ()
     assert.deepEqual(findHighlightRange('WALL·E', 'wall e'), { start: 0, end: 6 });
     assert.deepEqual(findHighlightRange('WALL·E', 'wall-e'), { start: 0, end: 6 });
     assert.deepEqual(findHighlightRange('Spider-Man', 'spider man'), { start: 0, end: 10 });
+});
+
+test('getDateForGameId, getGameIdFromYMD, formatShortDateFromISO, and clampCalendarMonth', () => {
+    assert.deepEqual(getDateForGameId(FIRST_GAME_ID), {
+        year: 2026,
+        month: 3,
+        day: 11,
+        iso: '2026-04-11',
+    });
+    assert.equal(getGameIdFromYMD(2026, 3, 11), 1);
+    assert.equal(getGameIdFromYMD(2026, 3, 10), 0);
+    assert.equal(getGameIdFromYMD(2026, 11, 30), getDateForGameId(getGameIdFromYMD(2026, 11, 30)).iso === '2026-12-30' ? 264 : -1);
+    assert.equal(formatShortDateFromISO('2026-04-11'), 'Apr 11, 2026');
+
+    const min = { year: 2026, month: 3 };
+    const max = { year: 2026, month: 11 };
+    assert.deepEqual(clampCalendarMonth(2025, 0, min, max), min);
+    assert.deepEqual(clampCalendarMonth(2026, 2, min, max), min);
+    assert.deepEqual(clampCalendarMonth(2026, 7, min, max), { year: 2026, month: 7 });
+    assert.deepEqual(clampCalendarMonth(2027, 1, min, max), max);
+    // Safely handle min > max (e.g. clock set before launch)
+    assert.deepEqual(clampCalendarMonth(2026, 1, min, { year: 2026, month: 1 }), { year: 2026, month: 1 });
+});
+
+test('parseStoredResults, recordFirstResult, and updateRecordedGrid', () => {
+    assert.deepEqual(parseStoredResults(null), {});
+    assert.deepEqual(parseStoredResults('{bad json'), {});
+    assert.deepEqual(parseStoredResults('[]'), {});
+    assert.deepEqual(parseStoredResults('{"1": null, "abc": {"won": true, "guesses": 2}, "2": {"won": "yes", "guesses": 2}, "3": {"won": true, "guesses": 0}, "4": {"won": true, "guesses": 11}}'), {});
+
+    const parsed = parseStoredResults(JSON.stringify({
+        1: { won: true, guesses: 3, grid: 'abc' },
+        2: { won: false, guesses: 10 },
+    }));
+    assert.deepEqual(parsed, {
+        1: { won: true, guesses: 3, grid: 'abc' },
+        2: { won: false, guesses: 10, grid: '' },
+    });
+
+    // Reject invalid gameIds and normalize out-of-range guesses to MAX_GUESSES
+    assert.equal(recordFirstResult({}, -1, { won: true, guesses: 2 }).recorded, false);
+    assert.equal(recordFirstResult({}, 1.5, { won: true, guesses: 2 }).recorded, false);
+    assert.equal(recordFirstResult({}, '5', { won: true, guesses: 2 }).recorded, false);
+    assert.equal(recordFirstResult({}, 10, { won: true, guesses: 0 }).results['10'].guesses, MAX_GUESSES);
+    assert.equal(recordFirstResult({}, 11, { won: true, guesses: 99 }).results['11'].guesses, MAX_GUESSES);
+
+    // Record first result strictly preserves original entry on subsequent replay
+    const first = recordFirstResult({}, 42, { won: false, guesses: MAX_GUESSES, grid: 'loss-grid' });
+    assert.equal(first.recorded, true);
+    assert.deepEqual(first.results['42'], { won: false, guesses: MAX_GUESSES, grid: 'loss-grid' });
+
+    const second = recordFirstResult(first.results, 42, { won: true, guesses: 1, grid: 'win-grid' });
+    assert.equal(second.recorded, false);
+    assert.deepEqual(second.results['42'], { won: false, guesses: MAX_GUESSES, grid: 'loss-grid' });
+
+    // updateRecordedGrid updates only existing keys
+    const hydrated = updateRecordedGrid(first.results, 42, 'hydrated-grid');
+    assert.deepEqual(hydrated['42'], { won: false, guesses: MAX_GUESSES, grid: 'hydrated-grid' });
+    assert.deepEqual(updateRecordedGrid(first.results, 99, 'missing'), first.results);
+});
+
+test('findMovieDataEntry handles explicit id, weekday fallback, past exclusion, and id mismatch', () => {
+    const todayId = getGameIdFromYMD(2026, 11, 31); // Thursday
+    const schedule = {
+        movies: {
+            wednesday: [{ id: todayId - 1, title: 'Yesterday Explicit' }],
+            thursday: [{ title: 'Today No ID' }],
+            friday: [{ id: todayId + 1, title: 'Tomorrow Explicit' }],
+            saturday: [{ id: 999, title: 'Wrong Week' }],
+        },
+    };
+    assert.equal(findMovieDataEntry(schedule, todayId - 1, todayId).title, 'Yesterday Explicit');
+    const todayFallback = findMovieDataEntry(schedule, todayId, todayId);
+    assert.equal(todayFallback.title, 'Today No ID');
+    assert.equal(todayFallback.id, todayId);
+    assert.equal(todayFallback.date, '2026-12-31');
+    // Does not mutate source object
+    assert.equal(schedule.movies.thursday[0].id, undefined);
+    // Past day without explicit ID does not fall back by weekday
+    assert.equal(findMovieDataEntry({ movies: { wednesday: [{ title: 'Past No ID' }] } }, todayId - 1, todayId), null);
+    // Explicit ID mismatch on weekday slot is rejected
+    assert.equal(findMovieDataEntry(schedule, todayId + 2, todayId), null);
+    assert.equal(findMovieDataEntry(null, todayId, todayId), null);
+});
+
+test('collectAvailableArchiveGames filters to [1, todayId] and merges extraEntries', () => {
+    const historyPayload = {
+        games: [
+            { id: 0, title: 'Prelaunch' },
+            { id: 1, title: 'Day 1' },
+            { id: 2, title: 'Day 2' },
+            { id: 20, title: 'Future in history' },
+        ],
+    };
+    const movieDataPayload = {
+        movies: {
+            monday: [{ id: 10, title: 'Today' }],
+            tuesday: [{ id: 11, title: 'Tomorrow' }],
+            wednesday: [{ title: 'No ID' }],
+        },
+    };
+    const map = collectAvailableArchiveGames(movieDataPayload, historyPayload, 10, [{ id: 9, title: 'Extra' }]);
+    assert.deepEqual([...map.keys()].sort((a, b) => a - b), [1, 2, 9, 10]);
+});
+
+test('buildCalendarMonth handles Monday-first offsets, leap years, statuses, flags, and countPlayedAvailable', () => {
+    // April 2026 starts on Wednesday -> Mon=0, Tue=1, Wed=2 => leadingBlanks = 2
+    // Game #1 is April 11 2026; days 1..10 are pre-launch
+    const april = buildCalendarMonth(2026, 3, {
+        todayId: 5, // April 15
+        activeGameId: 2, // April 12
+        availableIds: new Set([1, 2, 4, 5, 6]), // #3 is a gap day, #6 is future
+        resultsMap: {
+            1: { won: true, guesses: 3, grid: '' },
+            4: { won: false, guesses: 10, grid: '' },
+            99: { won: true, guesses: 1, grid: '' }, // unavailable/future shouldn't count
+        },
+    });
+    assert.equal(april.leadingBlanks, 2);
+    assert.equal(april.days.length, 30);
+
+    // Pre-launch day (April 10, id 0)
+    assert.equal(april.days[9].id, 0);
+    assert.equal(april.days[9].isBeforeLaunch, true);
+    assert.equal(april.days[9].isAvailable, false);
+    assert.equal(april.days[9].status, 'unavailable');
+
+    // Won day (April 11, id 1)
+    assert.equal(april.days[10].id, 1);
+    assert.equal(april.days[10].status, 'won');
+    assert.equal(april.days[10].result.guesses, 3);
+
+    // Active unplayed day (April 12, id 2)
+    assert.equal(april.days[11].id, 2);
+    assert.equal(april.days[11].isActive, true);
+    assert.equal(april.days[11].status, 'unplayed');
+
+    // Gap day (April 13, id 3)
+    assert.equal(april.days[12].id, 3);
+    assert.equal(april.days[12].isAvailable, false);
+    assert.equal(april.days[12].status, 'unavailable');
+
+    // Lost day (April 14, id 4)
+    assert.equal(april.days[13].id, 4);
+    assert.equal(april.days[13].status, 'lost');
+
+    // Today (April 15, id 5)
+    assert.equal(april.days[14].id, 5);
+    assert.equal(april.days[14].isToday, true);
+    assert.equal(april.days[14].isAvailable, true);
+    assert.equal(april.days[14].status, 'unplayed');
+
+    // Future day even though in availableIds (April 16, id 6)
+    assert.equal(april.days[15].id, 6);
+    assert.equal(april.days[15].isFuture, true);
+    assert.equal(april.days[15].isAvailable, false);
+
+    // Verify Monday-first offsets across other months and leap-year February
+    // June 2026 starts on Monday -> leadingBlanks = 0
+    assert.equal(buildCalendarMonth(2026, 5, { todayId: 100 }).leadingBlanks, 0);
+    // November 2026 starts on Sunday -> leadingBlanks = 6
+    assert.equal(buildCalendarMonth(2026, 10, { todayId: 300 }).leadingBlanks, 6);
+    assert.equal(buildCalendarMonth(2027, 1, { todayId: 400 }).days.length, 28);
+    assert.equal(buildCalendarMonth(2028, 1, { todayId: 800 }).days.length, 29);
+
+    // countPlayedAvailable counts only played IDs in available set
+    assert.equal(countPlayedAvailable(new Set([1, 2, 4, 5]), { 1: {}, 4: {}, 99: {} }), 2);
 });
