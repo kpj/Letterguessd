@@ -1247,6 +1247,88 @@ def test_share_output_clipboard_and_mobile_abort(page: Page, browser, dev_server
         fail_ctx.close()
 
 
+def test_share_copy_feedback_ui(page: Page, browser, dev_server):
+    page.add_init_script(
+        """
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: () => Promise.resolve() }
+        });
+        """
+    )
+
+    page.goto(dev_server)
+    page.fill("#guess-input", "Inception")
+    page.click("#guess-button")
+    expect(page.locator("#end-screen")).to_be_visible()
+
+    end_screen_before = page.locator("#end-screen").bounding_box()
+    assert end_screen_before is not None
+
+    share_btn = page.locator("#share-button")
+    share_toast = page.locator("#share-toast")
+
+    expect(share_btn).to_have_text("Copy Result")
+    expect(share_btn).not_to_have_class(re.compile(r"\bis-copied\b"))
+
+    share_btn.click()
+
+    expect(share_btn).to_have_class(re.compile(r"\bis-copied\b"))
+    expect(share_btn).to_have_text("Copied!")
+    expect(share_toast).to_be_visible()
+    expect(share_toast).to_have_text("Copied to clipboard!")
+    expect(share_toast).not_to_have_class(re.compile(r"\bis-error\b"))
+
+    # Toast is fixed-position inside the viewport and causes zero layout shift
+    assert share_toast.evaluate("el => getComputedStyle(el).position") == "fixed"
+    toast_box = share_toast.bounding_box()
+    viewport = page.viewport_size
+    assert toast_box is not None and viewport is not None
+    assert toast_box["x"] >= 0
+    assert toast_box["y"] >= 0
+    assert toast_box["x"] + toast_box["width"] <= viewport["width"]
+    assert toast_box["y"] + toast_box["height"] <= viewport["height"]
+
+    end_screen_after = page.locator("#end-screen").bounding_box()
+    assert end_screen_after is not None
+    assert abs(end_screen_after["height"] - end_screen_before["height"]) < 0.5
+
+    # Auto-hides toast and resets button back to Copy Result
+    expect(share_toast).to_be_hidden(timeout=4000)
+    expect(share_btn).not_to_have_class(re.compile(r"\bis-copied\b"), timeout=4000)
+    expect(share_btn).to_have_text("Copy Result")
+
+    # Failure state shows error toast styling and leaves button un-copied
+    fail_ctx = browser.new_context()
+    try:
+        f_page = fail_ctx.new_page()
+        f_page.add_init_script(
+            """
+            Object.defineProperty(navigator, 'clipboard', {
+                configurable: true,
+                value: { writeText: () => Promise.reject(new Error('blocked')) }
+            });
+            document.execCommand = () => false;
+            """
+        )
+        f_page.goto(dev_server)
+        f_page.fill("#guess-input", "Inception")
+        f_page.click("#guess-button")
+        expect(f_page.locator("#end-screen")).to_be_visible()
+
+        f_btn = f_page.locator("#share-button")
+        f_toast = f_page.locator("#share-toast")
+        f_btn.click()
+
+        expect(f_toast).to_be_visible()
+        expect(f_toast).to_have_text("Could not copy automatically.")
+        expect(f_toast).to_have_class(re.compile(r"\bis-error\b"))
+        expect(f_btn).not_to_have_class(re.compile(r"\bis-copied\b"))
+        expect(f_btn).to_have_text("Copy Result")
+    finally:
+        fail_ctx.close()
+
+
 def test_midnight_rollover_notice(page: Page, dev_server):
     now_local = datetime.now().replace(hour=23, minute=59, second=58, microsecond=0)
     page.clock.install(time=now_local)
