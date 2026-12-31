@@ -526,6 +526,7 @@
         const moviePoster = document.getElementById('movie-poster');
         const guessArea = document.getElementById('guess-area');
         const shareButton = document.getElementById('share-button');
+        const shareButtonLabel = shareButton ? shareButton.querySelector('.share-button-label') : null;
         const shareToast = document.getElementById('share-toast');
         const sharePreview = document.getElementById('share-preview');
         const endStats = document.getElementById('end-stats');
@@ -565,6 +566,8 @@
         let autocompleteTimer = null;
         let rolloverShown = false;
         let shareToastTimer = null;
+        let shareToastHideTimer = null;
+        let shareButtonTimer = null;
 
         // Data URLs
         const isGitHubPages = window.location.hostname.endsWith('.github.io');
@@ -1494,15 +1497,51 @@
             handleGuess();
         });
 
-        function showShareToast(message) {
+        function showShareToast(message, { isError = false } = {}) {
             if (!shareToast) return;
-            shareToast.textContent = message;
-            shareToast.classList.remove('hidden');
-            if (shareToastTimer) clearTimeout(shareToastTimer);
-            shareToastTimer = setTimeout(() => {
-                shareToast.classList.add('hidden');
+            if (shareToastTimer) {
+                clearTimeout(shareToastTimer);
                 shareToastTimer = null;
-            }, 2500);
+            }
+            if (shareToastHideTimer) {
+                clearTimeout(shareToastHideTimer);
+                shareToastHideTimer = null;
+            }
+            shareToast.textContent = message;
+            shareToast.classList.toggle('is-error', Boolean(isError));
+            shareToast.classList.remove('is-leaving', 'hidden');
+            shareToast.style.animation = 'none';
+            void shareToast.offsetWidth;
+            shareToast.style.animation = '';
+            shareToastTimer = setTimeout(() => {
+                shareToast.classList.add('is-leaving');
+                shareToastTimer = null;
+                shareToastHideTimer = setTimeout(() => {
+                    shareToast.classList.add('hidden');
+                    shareToast.classList.remove('is-leaving');
+                    shareToastHideTimer = null;
+                }, 180);
+            }, 2300);
+        }
+
+        function setShareButtonCopied(copied) {
+            if (!shareButton) return;
+            if (shareButtonTimer) {
+                clearTimeout(shareButtonTimer);
+                shareButtonTimer = null;
+            }
+            if (copied) {
+                shareButton.classList.add('is-copied');
+                if (shareButtonLabel) shareButtonLabel.textContent = 'Copied!';
+                shareButtonTimer = setTimeout(() => {
+                    shareButton.classList.remove('is-copied');
+                    if (shareButtonLabel) shareButtonLabel.textContent = 'Copy Result';
+                    shareButtonTimer = null;
+                }, 2500);
+            } else {
+                shareButton.classList.remove('is-copied');
+                if (shareButtonLabel) shareButtonLabel.textContent = 'Copy Result';
+            }
         }
 
         function copyWithExecCommand(text) {
@@ -1549,7 +1588,11 @@
             if (!copied) {
                 copied = copyWithExecCommand(text);
             }
-            showShareToast(copied ? 'Copied to clipboard!' : 'Could not copy automatically.');
+            setShareButtonCopied(copied);
+            showShareToast(
+                copied ? 'Copied to clipboard!' : 'Could not copy automatically.',
+                { isError: !copied },
+            );
         });
 
         if (helpButton && helpModal) {

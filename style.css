@@ -633,6 +633,15 @@ button:disabled {
     transform: none;
 }
 
+button:focus {
+    outline: none;
+}
+
+button:focus-visible {
+    outline: 2px solid rgba(255, 255, 255, 0.85);
+    outline-offset: 2px;
+}
+
 
 
 .glass-panel {
@@ -712,14 +721,126 @@ button:disabled {
 }
 
 #share-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
     width: 100%;
-    padding: 0.85rem;
+    padding: 0.85rem 1.25rem;
+    border-radius: 6px;
+    transition: background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease, transform 0.1s ease;
+}
+
+#share-button .share-icon {
+    flex-shrink: 0;
+}
+
+#share-button .share-icon-check {
+    display: none;
+}
+
+#share-button.is-copied {
+    background: rgba(0, 224, 84, 0.16);
+    color: #9effc2;
+    box-shadow: inset 0 0 0 1px rgba(0, 224, 84, 0.55);
+}
+
+#share-button.is-copied:hover {
+    opacity: 1;
+    background: rgba(0, 224, 84, 0.22);
+}
+
+#share-button.is-copied .share-icon-copy {
+    display: none;
+}
+
+#share-button.is-copied .share-icon-check {
+    display: block;
 }
 
 #share-toast {
-    margin-top: 1rem;
-    color: var(--lb-blue);
-    font-size: 0.9rem;
+    position: fixed;
+    bottom: max(1.5rem, env(safe-area-inset-bottom));
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 1100;
+    pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    max-width: calc(100vw - 2rem);
+    padding: 0.65rem 1.05rem;
+    border-radius: 999px;
+    background: rgba(20, 24, 28, 0.94);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(0, 224, 84, 0.45);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+    color: var(--text-highlight);
+    font-size: 0.88rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    line-height: 1.2;
+    white-space: nowrap;
+    animation: toastIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+#share-toast::before {
+    content: '';
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    background-color: var(--lb-green);
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='m9 12 2 2 4-4'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='m9 12 2 2 4-4'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+#share-toast.is-error {
+    border-color: rgba(255, 119, 85, 0.55);
+    color: #ffd6cc;
+}
+
+#share-toast.is-error::before {
+    background-color: var(--error-color);
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cline x1='12' y1='8' x2='12' y2='12'/%3E%3Cline x1='12' y1='16' x2='12.01' y2='16'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cline x1='12' y1='8' x2='12' y2='12'/%3E%3Cline x1='12' y1='16' x2='12.01' y2='16'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+#share-toast.is-leaving {
+    animation: toastOut 0.18s ease forwards;
+}
+
+@keyframes toastIn {
+    from {
+        opacity: 0;
+        transform: translate(-50%, 10px) scale(0.96);
+    }
+    to {
+        opacity: 1;
+        transform: translate(-50%, 0) scale(1);
+    }
+}
+
+@keyframes toastOut {
+    from {
+        opacity: 1;
+        transform: translate(-50%, 0) scale(1);
+    }
+    to {
+        opacity: 0;
+        transform: translate(-50%, 8px) scale(0.97);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #share-toast,
+    #share-toast.is-leaving {
+        animation: none;
+    }
+
+    #share-button {
+        transition: none;
+    }
 }
 
 /* Modal Styling */
@@ -874,5 +995,11 @@ button:disabled {
 
     #movie-poster {
         width: 135px;
+    }
+
+    #share-toast {
+        font-size: 0.84rem;
+        padding: 0.6rem 0.95rem;
+        white-space: normal;
     }
 }
