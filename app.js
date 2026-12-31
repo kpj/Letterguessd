@@ -24,10 +24,215 @@
     // Game ID system — epoch = 2026-04-10, so ID 1 = April 11 2026
     const EPOCH = new Date(Date.UTC(2026, 3, 10)); // month is 0-indexed
     const MS_PER_DAY = 24 * 60 * 60 * 1000;
+    const STORAGE_KEY = 'letterguessd_results_v1';
+    const FIRST_GAME_ID = 1;
 
     function getGameId(forDate) {
         const d = Date.UTC(forDate.getFullYear(), forDate.getMonth(), forDate.getDate());
         return Math.floor((d - EPOCH) / MS_PER_DAY);
+    }
+
+    function getDateForGameId(id) {
+        const d = new Date(EPOCH.getTime() + (id * MS_PER_DAY));
+        const year = d.getUTCFullYear();
+        const month = d.getUTCMonth();
+        const day = d.getUTCDate();
+        const iso = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        return { year, month, day, iso };
+    }
+
+    function getGameIdFromYMD(year, month, day) {
+        return Math.floor((Date.UTC(year, month, day) - EPOCH) / MS_PER_DAY);
+    }
+
+    function formatShortDateFromISO(iso) {
+        const d = new Date(iso + 'T00:00:00Z');
+        return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+    }
+
+    function clampCalendarMonth(year, month, minYM, maxYM) {
+        const minTotal = (minYM.year * 12) + minYM.month;
+        const maxTotal = (maxYM.year * 12) + maxYM.month;
+        if (minTotal > maxTotal) {
+            return { year: maxYM.year, month: maxYM.month };
+        }
+        const total = (year * 12) + month;
+        const clamped = Math.min(Math.max(total, minTotal), maxTotal);
+        return { year: Math.floor(clamped / 12), month: clamped % 12 };
+    }
+
+    function parseStoredResults(rawJson) {
+        if (!rawJson || typeof rawJson !== 'string') return {};
+        let parsed;
+        try {
+            parsed = JSON.parse(rawJson);
+        } catch (_err) {
+            return {};
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+        const clean = {};
+        for (const key of Object.keys(parsed)) {
+            if (!/^\d+$/.test(key)) continue;
+            const val = parsed[key];
+            if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+            if (typeof val.won !== 'boolean') continue;
+            if (!Number.isInteger(val.guesses) || val.guesses < 1 || val.guesses > MAX_GUESSES) continue;
+            clean[key] = {
+                won: val.won,
+                guesses: val.guesses,
+                grid: typeof val.grid === 'string' ? val.grid : ''
+            };
+        }
+        return clean;
+    }
+
+    function recordFirstResult(resultsMap, gameId, entry) {
+        const base = resultsMap && typeof resultsMap === 'object' ? resultsMap : {};
+        if (!Number.isInteger(gameId) || gameId < 0) {
+            return { results: base, recorded: false };
+        }
+        const key = String(gameId);
+        if (Object.prototype.hasOwnProperty.call(base, key)) {
+            return { results: base, recorded: false };
+        }
+        const rawGuesses = entry && entry.guesses;
+        const guesses = Number.isInteger(rawGuesses) && rawGuesses >= 1 && rawGuesses <= MAX_GUESSES
+            ? rawGuesses
+            : MAX_GUESSES;
+        const next = {
+            ...base,
+            [key]: {
+                won: Boolean(entry && entry.won),
+                guesses,
+                grid: entry && typeof entry.grid === 'string' ? entry.grid : ''
+            }
+        };
+        return { results: next, recorded: true };
+    }
+
+    function updateRecordedGrid(resultsMap, gameId, grid) {
+        const base = resultsMap && typeof resultsMap === 'object' ? resultsMap : {};
+        const key = String(gameId);
+        if (!Object.prototype.hasOwnProperty.call(base, key)) return base;
+        return {
+            ...base,
+            [key]: {
+                ...base[key],
+                grid: typeof grid === 'string' ? grid : ''
+            }
+        };
+    }
+
+    function findMovieDataEntry(movieDataPayload, id, todayId) {
+        if (!movieDataPayload || !movieDataPayload.movies || typeof movieDataPayload.movies !== 'object') {
+            return null;
+        }
+        for (const day of Object.keys(movieDataPayload.movies)) {
+            const list = movieDataPayload.movies[day];
+            if (!Array.isArray(list)) continue;
+            const match = list.find(m => m && m.id === id);
+            if (match) return match;
+        }
+        if (Number.isInteger(id) && id >= todayId) {
+            const targetDate = new Date(EPOCH.getTime() + (id * MS_PER_DAY));
+            const dayName = new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: 'UTC' }).format(targetDate).toLowerCase();
+            const dayMovies = movieDataPayload.movies[dayName];
+            if (Array.isArray(dayMovies) && dayMovies.length > 0) {
+                const candidate = dayMovies[0];
+                if (candidate && (candidate.id === undefined || candidate.id === id)) {
+                    return {
+                        ...candidate,
+                        id,
+                        date: getDateForGameId(id).iso
+                    };
+                }
+            }
+        }
+        return null;
+    }
+
+    function collectAvailableArchiveGames(movieDataPayload, historyPayload, todayId, extraEntries = []) {
+        const games = new Map();
+        const add = (entry) => {
+            if (!entry || typeof entry !== 'object') return;
+            const id = entry.id;
+            if (!Number.isInteger(id) || id < FIRST_GAME_ID || id > todayId) return;
+            games.set(id, entry);
+        };
+
+        if (historyPayload && Array.isArray(historyPayload.games)) {
+            for (const entry of historyPayload.games) add(entry);
+        }
+        if (movieDataPayload && movieDataPayload.movies && typeof movieDataPayload.movies === 'object') {
+            for (const dayKey of Object.keys(movieDataPayload.movies)) {
+                const list = movieDataPayload.movies[dayKey];
+                if (!Array.isArray(list)) continue;
+                for (const entry of list) add(entry);
+            }
+        }
+        if (Array.isArray(extraEntries)) {
+            for (const entry of extraEntries) add(entry);
+        }
+        return games;
+    }
+
+    function buildCalendarMonth(year, month, { todayId, activeGameId, availableIds, resultsMap } = {}) {
+        const firstWeekdayUtc = new Date(Date.UTC(year, month, 1)).getUTCDay();
+        const leadingBlanks = (firstWeekdayUtc + 6) % 7; // Monday = 0 .. Sunday = 6
+        const daysInMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+        const hasId = (id) => {
+            if (!availableIds) return false;
+            if (availableIds instanceof Set || availableIds instanceof Map) return availableIds.has(id);
+            if (Array.isArray(availableIds)) return availableIds.includes(id);
+            return false;
+        };
+        const results = resultsMap && typeof resultsMap === 'object' ? resultsMap : {};
+
+        const days = [];
+        for (let day = 1; day <= daysInMonth; day++) {
+            const id = getGameIdFromYMD(year, month, day);
+            const iso = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+            const isToday = id === todayId;
+            const isActive = id === activeGameId;
+            const isFuture = id > todayId;
+            const isBeforeLaunch = id < FIRST_GAME_ID;
+            const isAvailable = !isFuture && !isBeforeLaunch && hasId(id);
+            const result = isAvailable && Object.prototype.hasOwnProperty.call(results, String(id))
+                ? results[String(id)]
+                : null;
+            const status = !isAvailable
+                ? 'unavailable'
+                : (result ? (result.won ? 'won' : 'lost') : 'unplayed');
+
+            days.push({
+                day,
+                id,
+                iso,
+                isToday,
+                isActive,
+                isFuture,
+                isBeforeLaunch,
+                isAvailable,
+                result,
+                status
+            });
+        }
+
+        return { year, month, leadingBlanks, days };
+    }
+
+    function countPlayedAvailable(availableIds, resultsMap) {
+        const results = resultsMap && typeof resultsMap === 'object' ? resultsMap : {};
+        let count = 0;
+        const ids = availableIds instanceof Map
+            ? availableIds.keys()
+            : (availableIds instanceof Set || Array.isArray(availableIds) ? availableIds : []);
+        for (const id of ids) {
+            if (Object.prototype.hasOwnProperty.call(results, String(id))) {
+                count++;
+            }
+        }
+        return count;
     }
 
     function shardIndexForId(id, shardCount = DEFAULT_SHARD_COUNT) {
@@ -535,12 +740,41 @@
         const gameIdBadge = document.getElementById('game-id-badge');
         const replayNotice = document.getElementById('replay-notice');
 
+        // Completed summary & end-screen action elements
+        const completedSummary = document.getElementById('completed-summary');
+        const completedSummaryMeta = document.getElementById('completed-summary-meta');
+        const summaryPlayAgainButton = document.getElementById('summary-play-again-button');
+        const summaryShowResultButton = document.getElementById('summary-show-result-button');
+        const summaryArchiveButton = document.getElementById('summary-archive-button');
+        const summaryTodayButton = document.getElementById('summary-today-button');
+        const endArchiveButton = document.getElementById('end-archive-button');
+        const endTodayButton = document.getElementById('end-today-button');
+        const playAgainButton = document.getElementById('play-again-button');
+
         // Help Modal elements
         const helpButton = document.getElementById('help-button');
         const helpModal = document.getElementById('help-modal');
         const closeHelpBtn = document.getElementById('close-help-btn');
         const closeModalX = document.querySelector('.close-modal');
 
+        // Archive Calendar Modal elements
+        const archiveButton = document.getElementById('archive-button');
+        const archiveModal = document.getElementById('archive-modal');
+        const closeArchiveBtn = document.getElementById('close-archive-btn');
+        const calendarPrevMonth = document.getElementById('calendar-prev-month');
+        const calendarNextMonth = document.getElementById('calendar-next-month');
+        const calendarMonthLabel = document.getElementById('calendar-month-label');
+        const calendarStatus = document.getElementById('calendar-status');
+        const calendarGrid = document.getElementById('calendar-grid');
+        const calendarPlayedCount = document.getElementById('calendar-played-count');
+
+        // Mid-game Switch Confirmation Modal elements
+        const confirmModal = document.getElementById('confirm-modal');
+        const confirmModalMessage = document.getElementById('confirm-modal-message');
+        const confirmCancelBtn = document.getElementById('confirm-cancel-btn');
+        const confirmSwitchBtn = document.getElementById('confirm-switch-btn');
+
+        const launchDate = getDateForGameId(FIRST_GAME_ID);
         let gameData = null;
         let currentReviewIndex = 0;
         let guessesMade = 0;
@@ -548,6 +782,25 @@
         let isGameOver = false;
         let hasWon = false;
         let activeGameId = null;
+
+        // Persistence & archive state
+        let loadGeneration = 0;
+        let roundGeneration = 0;
+        let archiveLoadGeneration = 0;
+        let timerIntervalId = null;
+        let movieDataCache = null;
+        let movieDataPromise = null;
+        let historyDataCache = null;
+        let historyDataPromise = null;
+        let resolvedTodayEntry = null;
+        let storageWritable = true;
+        let savedResults = {};
+        let isRestoredResult = false;
+        let didRecordFirstResult = false;
+        let restoredGrid = null;
+        let calendarYear = launchDate.year;
+        let calendarMonth = launchDate.month;
+        let pendingSwitchAction = null;
 
         // Autocomplete catalog state
         let catalogEntries = [];
@@ -581,36 +834,90 @@
         const TITLES_URL = isGitHubPages ? `${DATA_BASE}movie_titles.json` : 'movie_titles.json';
         const META_BASE = isGitHubPages ? `${DATA_BASE}movie_meta/` : 'movie_meta/';
 
+        function readSavedResults(fallback = savedResults) {
+            if (!storageWritable) return fallback;
+            try {
+                if (!window.localStorage) {
+                    storageWritable = false;
+                    return fallback;
+                }
+                return parseStoredResults(window.localStorage.getItem(STORAGE_KEY));
+            } catch (err) {
+                console.warn('Unable to read saved results:', err);
+                storageWritable = false;
+                return fallback;
+            }
+        }
+
+        function writeSavedResults(results) {
+            try {
+                if (!window.localStorage) {
+                    storageWritable = false;
+                    return;
+                }
+                window.localStorage.setItem(STORAGE_KEY, JSON.stringify(results));
+            } catch (err) {
+                console.warn('Unable to save results:', err);
+                storageWritable = false;
+            }
+        }
+
+        savedResults = readSavedResults({});
+
+        function parseGameIdFromSearch(search, fallbackTodayId) {
+            const params = new URLSearchParams(search);
+            const raw = params.get('id');
+            const valid = !params.has('id') || (raw !== null && /^\d+$/.test(raw));
+            return {
+                hasValidIdParam: valid,
+                requestedId: params.has('id') ? (valid ? parseInt(raw, 10) : null) : fallbackTodayId
+            };
+        }
+
+        function refreshTodayId() {
+            todayId = getGameId(new Date());
+            return todayId;
+        }
+
         // Parse requested game ID from URL (?id=N), falling back to today
-        const todayId = getGameId(new Date());
-        const urlParams = new URLSearchParams(window.location.search);
-        const rawId = urlParams.get('id');
-        const hasValidIdParam = !urlParams.has('id') || (rawId !== null && /^\d+$/.test(rawId));
-        const requestedId = urlParams.has('id') ? (hasValidIdParam ? parseInt(rawId, 10) : null) : todayId;
+        let todayId = getGameId(new Date());
+        const initialRoute = parseGameIdFromSearch(window.location.search, todayId);
+        let requestedId = initialRoute.requestedId;
 
         function setGameIdBadge(id) {
             if (gameIdBadge && Number.isInteger(id)) gameIdBadge.textContent = `Game #${id}`;
         }
 
-        function showNotice(text, linkText = 'Play Today') {
+        function createTodayLink(linkText, { forceRefreshToday = false } = {}) {
+            const link = document.createElement('a');
+            link.href = window.location.pathname;
+            link.className = 'today-link';
+            link.textContent = linkText;
+            link.addEventListener('click', e => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                requestGameSwitch(refreshTodayId(), { forceRefreshToday });
+            });
+            return link;
+        }
+
+        function showNotice(text, linkText = 'Play Today', { forceRefreshToday = false } = {}) {
             if (!replayNotice) return;
             replayNotice.textContent = '';
 
             const span = document.createElement('span');
             span.textContent = text;
-            const link = document.createElement('a');
-            link.href = window.location.pathname;
-            link.className = 'today-link';
-            link.textContent = linkText;
 
             replayNotice.appendChild(span);
-            replayNotice.appendChild(link);
+            replayNotice.appendChild(createTodayLink(linkText, { forceRefreshToday }));
             replayNotice.classList.remove('hidden');
         }
 
         function setReplayNotice(gameEntry) {
-            const d = new Date(gameEntry.date + 'T00:00:00Z');
-            const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+            const iso = typeof gameEntry.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(gameEntry.date)
+                ? gameEntry.date
+                : getDateForGameId(gameEntry.id ?? requestedId).iso;
+            const label = formatShortDateFromISO(iso);
             const prefix = (gameEntry.id ?? requestedId) > todayId ? 'Previewing game from' : 'Replaying game from';
             showNotice(`${prefix} ${label}`);
         }
@@ -708,6 +1015,7 @@
         }
 
         function enrichTargetMovieMeta() {
+            const targetEntry = gameData;
             const base = getBaseTargetMeta();
             targetEnrichedMeta = base;
             targetEnrichDone = false;
@@ -721,6 +1029,7 @@
             if (base.genres.length === 0 && match.genres.length > 0) base.genres = [...match.genres];
 
             targetEnrichPromise = fetchMoviePeopleMeta(match.id).then(people => {
+                if (gameData !== targetEntry) return base;
                 if (people) {
                     if (base.directors.length === 0 && people.directors.length > 0) {
                         base.directors = people.directors;
@@ -736,18 +1045,133 @@
             return targetEnrichPromise;
         }
 
-        function initFromData(entry) {
+        function populateMovieReveal() {
+            movieTitleName.textContent = `${gameData.title} (${gameData.year})`;
+            if (typeof gameData.link === 'string' && /^https?:\/\//i.test(gameData.link)) {
+                movieTitleLink.href = gameData.link;
+            } else {
+                movieTitleLink.removeAttribute('href');
+            }
+
+            if (gameData.poster) {
+                moviePoster.src = gameData.poster;
+                moviePoster.classList.remove('hidden');
+            } else {
+                moviePoster.removeAttribute('src');
+                moviePoster.classList.add('hidden');
+            }
+        }
+
+        function updateEndScreenActions({ showPlayAgain }) {
+            if (endArchiveButton) endArchiveButton.classList.remove('hidden');
+            if (endTodayButton) endTodayButton.classList.toggle('hidden', activeGameId === todayId);
+            if (playAgainButton) playAgainButton.classList.toggle('hidden', !showPlayAgain);
+        }
+
+        function renderEndScreen({ won, guesses, grid, showPlayAgain, scroll }) {
+            closeAutocomplete();
+            updateGuessesDisplay();
+            if (guessArea) guessArea.classList.add('hidden');
+            if (completedSummary) completedSummary.classList.add('hidden');
+            if (endScreen) endScreen.classList.remove('hidden');
+
+            endTitle.textContent = won ? 'Excellent!' : 'Game Over';
+            endTitle.style.color = won ? 'var(--lb-green)' : 'var(--error-color)';
+            populateMovieReveal();
+
+            const guessWord = guesses === 1 ? 'guess' : 'guesses';
+            endStats.textContent = '';
+            const statsP = document.createElement('p');
+            statsP.textContent = `You used ${guesses} ${guessWord} out of ${MAX_GUESSES}.`;
+            endStats.appendChild(statsP);
+
+            sharePreview.textContent = grid;
+            updateEndScreenActions({ showPlayAgain });
+
+            if (scroll && endScreen) {
+                setTimeout(() => {
+                    endScreen.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }, 100);
+            }
+        }
+
+        function showRestoredEndScreen(saved, { scroll = false } = {}) {
+            isGameOver = true;
+            hasWon = Boolean(saved.won);
+            guessesMade = saved.guesses;
+            isRestoredResult = true;
+            didRecordFirstResult = false;
+            restoredGrid = typeof saved.grid === 'string' ? saved.grid : '';
+            renderEndScreen({
+                won: hasWon,
+                guesses: saved.guesses,
+                grid: restoredGrid,
+                showPlayAgain: true,
+                scroll
+            });
+        }
+
+        function showCompletedSummary(saved) {
+            isGameOver = true;
+            hasWon = Boolean(saved.won);
+            guessesMade = saved.guesses;
+            isRestoredResult = true;
+            didRecordFirstResult = false;
+            restoredGrid = typeof saved.grid === 'string' ? saved.grid : '';
+            closeAutocomplete();
+            updateGuessesDisplay();
+            if (guessArea) guessArea.classList.add('hidden');
+            if (endScreen) endScreen.classList.add('hidden');
+
+            if (movieTitleName) movieTitleName.textContent = '';
+            if (movieTitleLink) movieTitleLink.removeAttribute('href');
+            if (moviePoster) {
+                moviePoster.removeAttribute('src');
+                moviePoster.classList.add('hidden');
+            }
+            if (sharePreview) sharePreview.textContent = '';
+
+            if (completedSummaryMeta) {
+                completedSummaryMeta.className = `completed-summary-meta ${saved.won ? 'is-won' : 'is-lost'}`;
+                if (saved.won) {
+                    const guessWord = saved.guesses === 1 ? 'guess' : 'guesses';
+                    completedSummaryMeta.textContent = `Solved in ${saved.guesses} / ${MAX_GUESSES} ${guessWord}`;
+                } else {
+                    completedSummaryMeta.textContent = `Missed (X / ${MAX_GUESSES})`;
+                }
+            }
+            if (completedSummary) completedSummary.classList.remove('hidden');
+        }
+
+        function initFromData(entry, gen) {
+            if (gen !== undefined && gen !== loadGeneration) return;
             gameData = entry;
             activeGameId = entry.id ?? requestedId;
+            if (activeGameId === todayId) {
+                resolvedTodayEntry = { ...entry, id: activeGameId };
+            }
             setGameIdBadge(activeGameId);
             ensureActiveGameTitleInCatalog();
             enrichTargetMovieMeta();
-            initGame();
+
+            savedResults = readSavedResults();
+            const saved = Object.prototype.hasOwnProperty.call(savedResults, String(activeGameId))
+                ? savedResults[String(activeGameId)]
+                : null;
+            if (!saved) {
+                initGame();
+            } else if (activeGameId === todayId) {
+                showRestoredEndScreen(saved, { scroll: false });
+            } else {
+                showCompletedSummary(saved);
+            }
         }
 
         function showLoadError(msg) {
             console.error('Game Load Error:', msg);
             if (guessArea) guessArea.classList.add('hidden');
+            if (endScreen) endScreen.classList.add('hidden');
+            if (completedSummary) completedSummary.classList.add('hidden');
             if (!reviewsContainer) return;
 
             reviewsContainer.textContent = '';
@@ -756,101 +1180,70 @@
 
             const p = document.createElement('p');
             p.textContent = msg;
-            const link = document.createElement('a');
-            link.href = window.location.pathname;
-            link.className = 'today-link';
-            link.textContent = 'Play Today';
 
             box.appendChild(p);
-            box.appendChild(link);
+            box.appendChild(createTodayLink('Play Today'));
             reviewsContainer.appendChild(box);
         }
 
-        // Two-phase data lookup: movie_data.json first, then history.json.
-        loadTitleCatalog();
-        if (!hasValidIdParam) {
-            showLoadError('Invalid game ID.');
-        } else {
-            loadGame(requestedId);
-        }
-
-        function loadGame(id) {
-            fetch(DATA_URL)
+        function fetchMovieData({ forceRefresh = false } = {}) {
+            if (!forceRefresh && movieDataCache) return Promise.resolve(movieDataCache);
+            if (!forceRefresh && movieDataPromise) return movieDataPromise;
+            movieDataPromise = fetch(DATA_URL)
                 .then(res => {
                     if (!res.ok) throw new Error(`HTTP ${res.status}`);
                     return res.json();
                 })
                 .then(data => {
-                    let entry = null;
-                    if (data && data.movies) {
-                        for (const day of Object.keys(data.movies)) {
-                            const match = data.movies[day].find(m => m.id === id);
-                            if (match) {
-                                entry = match;
-                                break;
-                            }
-                        }
-
-                        if (!entry && id >= todayId) {
-                            const targetDate = new Date(EPOCH.getTime() + (id * MS_PER_DAY));
-                            const dayName = new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: 'UTC' }).format(targetDate).toLowerCase();
-                            const dayMovies = data.movies[dayName];
-                            if (dayMovies && dayMovies.length > 0) {
-                                const candidate = dayMovies[0];
-                                if (candidate.id === undefined || candidate.id === id) {
-                                    entry = candidate;
-                                    entry.id = id;
-                                    entry.date = targetDate.toISOString().split('T')[0];
-                                }
-                            }
-                        }
-                    }
-
-                    if (entry) {
-                        if (id !== todayId) setReplayNotice(entry);
-                        initFromData(entry);
-                    } else {
-                        loadFromHistory(id);
-                    }
+                    movieDataCache = data;
+                    return data;
                 })
                 .catch(err => {
-                    console.error('Schedule load failed:', err);
-                    loadFromHistory(id);
+                    movieDataPromise = null;
+                    throw err;
                 });
+            return movieDataPromise;
         }
 
-        function loadFromHistory(id) {
-            setGameIdBadge(id);
-            fetch(HISTORY_URL)
+        function fetchHistoryData({ forceRefresh = false } = {}) {
+            if (!forceRefresh && historyDataCache) return Promise.resolve(historyDataCache);
+            if (!forceRefresh && historyDataPromise) return historyDataPromise;
+            historyDataPromise = fetch(HISTORY_URL)
                 .then(res => {
                     if (!res.ok) throw new Error(`HTTP ${res.status}`);
                     return res.json();
                 })
                 .then(data => {
-                    const games = data.games || [];
-                    const entry = games.find(g => g.id === id);
-                    if (!entry) throw new Error(`Game #${id} not found.`);
-                    if (id !== todayId) setReplayNotice(entry);
-                    initFromData(entry);
+                    historyDataCache = data;
+                    return data;
                 })
                 .catch(err => {
-                    console.error('History fetch failed:', err);
-                    showLoadError(`Game #${id} not found. Past games are added to the archive after they have been played.`);
+                    historyDataPromise = null;
+                    throw err;
                 });
+            return historyDataPromise;
+        }
+
+        function stopTimer() {
+            if (timerIntervalId !== null) {
+                clearInterval(timerIntervalId);
+                timerIntervalId = null;
+            }
         }
 
         function startTimer() {
+            stopTimer();
             function updateTimer() {
                 const now = new Date();
-                if (!rolloverShown && requestedId === todayId && getGameId(now) !== todayId) {
+                if (!rolloverShown && (activeGameId ?? requestedId) === todayId && getGameId(now) !== todayId) {
                     rolloverShown = true;
-                    showNotice('A new daily movie is available!', 'Load Today');
+                    showNotice('A new daily movie is available!', 'Load Today', { forceRefreshToday: true });
                 }
                 const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
                 const diff = tomorrow - now;
 
                 if (diff <= 0) {
-                    timerCountdownEl.textContent = '00:00:00';
+                    if (timerCountdownEl) timerCountdownEl.textContent = '00:00:00';
                     return;
                 }
 
@@ -864,14 +1257,163 @@
             }
 
             updateTimer();
-            setInterval(updateTimer, 1000);
+            timerIntervalId = setInterval(updateTimer, 1000);
         }
 
-        if (requestedId === todayId) {
-            startTimer();
+        function applyModeHeader(targetId) {
+            if (targetId === todayId) {
+                if (nextMovieTimer) nextMovieTimer.classList.remove('hidden');
+                if (statsBar) statsBar.classList.remove('is-replay');
+                startTimer();
+            } else {
+                stopTimer();
+                if (nextMovieTimer) nextMovieTimer.classList.add('hidden');
+                if (statsBar) statsBar.classList.add('is-replay');
+            }
+        }
+
+        function resetRoundUI() {
+            currentReviewIndex = 0;
+            guessesMade = 0;
+            guessHistory = [];
+            isGameOver = false;
+            hasWon = false;
+            isRestoredResult = false;
+            didRecordFirstResult = false;
+            restoredGrid = null;
+            isSubmittingGuess = false;
+            selectedCatalogEntry = null;
+            closeAutocomplete();
+            if (guessInput) guessInput.value = '';
+            if (reviewsContainer) reviewsContainer.textContent = '';
+            if (endScreen) endScreen.classList.add('hidden');
+            if (completedSummary) completedSummary.classList.add('hidden');
+            if (guessArea) guessArea.classList.remove('hidden');
+            if (moviePoster) {
+                moviePoster.removeAttribute('src');
+                moviePoster.classList.add('hidden');
+            }
+            if (movieTitleName) movieTitleName.textContent = '';
+            if (movieTitleLink) movieTitleLink.removeAttribute('href');
+            if (sharePreview) sharePreview.textContent = '';
+            if (endStats) endStats.textContent = '';
+            setShareButtonCopied(false);
+        }
+
+        function resetBoardState(targetId) {
+            gameData = null;
+            activeGameId = null;
+            requestedId = targetId;
+            targetEnrichedMeta = null;
+            targetEnrichDone = false;
+            targetEnrichPromise = null;
+            rolloverShown = false;
+            resetRoundUI();
+            if (replayNotice) {
+                replayNotice.classList.add('hidden');
+                replayNotice.textContent = '';
+            }
+            setGameIdBadge(targetId);
+            updateGuessesDisplay();
+            applyModeHeader(targetId);
+        }
+
+        function startFreshReplay() {
+            if (!gameData) return;
+            roundGeneration++;
+            resetRoundUI();
+            initGame();
+            if (typeof window.scrollTo === 'function') {
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+        }
+
+        function loadFromSchedule(id, gen, { forceRefreshToday = false } = {}) {
+            fetchMovieData({ forceRefresh: forceRefreshToday })
+                .then(data => {
+                    if (gen !== loadGeneration) return;
+                    const entry = findMovieDataEntry(data, id, todayId);
+                    if (entry) {
+                        if (id !== todayId) setReplayNotice(entry);
+                        initFromData(entry, gen);
+                    } else {
+                        loadFromHistory(id, gen, { forceRefresh: forceRefreshToday });
+                    }
+                })
+                .catch(err => {
+                    if (gen !== loadGeneration) return;
+                    console.error('Schedule load failed:', err);
+                    loadFromHistory(id, gen, { forceRefresh: forceRefreshToday });
+                });
+        }
+
+        function loadFromHistory(id, gen, { forceRefresh = false } = {}) {
+            setGameIdBadge(id);
+            fetchHistoryData({ forceRefresh })
+                .then(data => {
+                    if (gen !== loadGeneration) return;
+                    const games = (data && Array.isArray(data.games)) ? data.games : [];
+                    const entry = games.find(g => g.id === id);
+                    if (!entry) throw new Error(`Game #${id} not found.`);
+                    if (id !== todayId) setReplayNotice(entry);
+                    initFromData(entry, gen);
+                })
+                .catch(err => {
+                    if (gen !== loadGeneration) return;
+                    console.error('History fetch failed:', err);
+                    showLoadError(`Game #${id} not found. Past games are added to the archive after they have been played.`);
+                });
+        }
+
+        function startLoadingGame(id, { forceRefreshToday = false, scrollTop = false } = {}) {
+            refreshTodayId();
+            const gen = ++loadGeneration;
+            roundGeneration++;
+            resetBoardState(id);
+            if (scrollTop && typeof window.scrollTo === 'function') {
+                window.scrollTo({ top: 0, behavior: 'auto' });
+            }
+
+            if (!forceRefreshToday) {
+                const cachedScheduleEntry = movieDataCache ? findMovieDataEntry(movieDataCache, id, todayId) : null;
+                if (cachedScheduleEntry) {
+                    if (id !== todayId) setReplayNotice(cachedScheduleEntry);
+                    initFromData(cachedScheduleEntry, gen);
+                    return;
+                }
+                if (id < todayId && historyDataCache && Array.isArray(historyDataCache.games)) {
+                    const cachedHistoryEntry = historyDataCache.games.find(g => g.id === id);
+                    if (cachedHistoryEntry) {
+                        setReplayNotice(cachedHistoryEntry);
+                        initFromData(cachedHistoryEntry, gen);
+                        return;
+                    }
+                }
+            }
+            loadFromSchedule(id, gen, { forceRefreshToday });
+        }
+
+        function navigateToGame(targetId, { pushHistory = true, forceRefreshToday = false } = {}) {
+            refreshTodayId();
+            if (pushHistory && window.history && typeof window.history.pushState === 'function') {
+                const targetUrl = targetId === todayId
+                    ? window.location.pathname
+                    : `${window.location.pathname}?id=${targetId}`;
+                const currentUrl = `${window.location.pathname}${window.location.search}`;
+                if (targetUrl !== currentUrl) {
+                    window.history.pushState({ gameId: targetId }, '', targetUrl);
+                }
+            }
+            startLoadingGame(targetId, { forceRefreshToday, scrollTop: true });
+        }
+
+        // Two-phase data lookup: movie_data.json first, then history.json.
+        loadTitleCatalog();
+        if (!initialRoute.hasValidIdParam) {
+            applyModeHeader(null);
+            showLoadError('Invalid game ID.');
         } else {
-            if (nextMovieTimer) nextMovieTimer.classList.add('hidden');
-            if (statsBar) statsBar.classList.add('is-replay');
+            startLoadingGame(requestedId);
         }
 
         function scrollToBottom(el) {
@@ -1270,6 +1812,7 @@
         async function handleGuess() {
             if (isGameOver || !gameData || isSubmittingGuess) return;
 
+            const guessRound = roundGeneration;
             closeAutocomplete();
             const guess = guessInput.value.trim();
             if (!normalizeTitle(guess)) return;
@@ -1287,7 +1830,7 @@
             try {
                 if (!catalogLoaded && catalogLoadPromise) {
                     await catalogLoadPromise;
-                    if (isGameOver) return;
+                    if (guessRound !== roundGeneration || isGameOver || !gameData) return;
                 }
 
                 const matchedEntry = resolveCatalogGuess(guess, catalogEntries, pickedEntry);
@@ -1374,6 +1917,7 @@
                         ? fetchMoviePeopleMeta(matchedEntry.id)
                         : Promise.resolve({ directors: matchedEntry.directors || [], cast: matchedEntry.cast || [] })
                 ]).then(([targetMeta, people]) => {
+                    if (guessRound !== roundGeneration) return;
                     const fullFeedback = compareMovieAttributes({
                         title: matchedEntry.title,
                         year: matchedEntry.year,
@@ -1384,8 +1928,15 @@
                     }, targetMeta);
                     historyEntry.feedback = fullFeedback;
                     updateGuessCardFeedback(cardEl, displayTitle, fullFeedback);
-                    if (isGameOver && sharePreview) {
-                        sharePreview.textContent = buildShareGrid(guessHistory);
+                    if (isGameOver) {
+                        const updatedGrid = buildShareGrid(guessHistory);
+                        if (sharePreview) {
+                            sharePreview.textContent = updatedGrid;
+                        }
+                        if (didRecordFirstResult) {
+                            savedResults = updateRecordedGrid(savedResults, activeGameId, updatedGrid);
+                            writeSavedResults(savedResults);
+                        }
                     }
                 });
             }
@@ -1406,44 +1957,37 @@
         function endGame(won) {
             isGameOver = true;
             hasWon = won;
-            closeAutocomplete();
-            updateGuessesDisplay();
-            guessArea.classList.add('hidden');
-            endScreen.classList.remove('hidden');
+            isRestoredResult = false;
+            restoredGrid = null;
 
-            endTitle.textContent = won ? 'Excellent!' : 'Game Over';
-            endTitle.style.color = won ? 'var(--lb-green)' : 'var(--error-color)';
-
-            movieTitleName.textContent = `${gameData.title} (${gameData.year})`;
-            if (typeof gameData.link === 'string' && /^https?:\/\//i.test(gameData.link)) {
-                movieTitleLink.href = gameData.link;
-            } else {
-                movieTitleLink.removeAttribute('href');
+            const grid = buildShareGrid(guessHistory);
+            const recordOutcome = recordFirstResult(savedResults, activeGameId, {
+                won,
+                guesses: guessesMade,
+                grid
+            });
+            didRecordFirstResult = recordOutcome.recorded;
+            if (recordOutcome.recorded) {
+                savedResults = recordOutcome.results;
+                writeSavedResults(savedResults);
             }
-
-            if (gameData.poster) {
-                moviePoster.src = gameData.poster;
-                moviePoster.classList.remove('hidden');
-            }
-
-            const guessWord = guessesMade === 1 ? 'guess' : 'guesses';
-            endStats.textContent = '';
-            const statsP = document.createElement('p');
-            statsP.textContent = `You used ${guessesMade} ${guessWord} out of ${MAX_GUESSES}.`;
-            endStats.appendChild(statsP);
-
-            sharePreview.textContent = buildShareGrid(guessHistory);
-
-            setTimeout(() => {
-                endScreen.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }, 100);
+            renderEndScreen({
+                won,
+                guesses: guessesMade,
+                grid,
+                showPlayAgain: false,
+                scroll: true
+            });
         }
 
         function generateShareText() {
             const score = hasWon ? guessesMade : 'X';
             const id = activeGameId ?? requestedId;
             const shareUrl = `${window.location.origin}${window.location.pathname}?id=${id}`;
-            return `Letterguessd #${id}: ${score}/${MAX_GUESSES}\n${buildShareGrid(guessHistory)}\n${shareUrl}`;
+            const grid = isRestoredResult ? (restoredGrid || '') : buildShareGrid(guessHistory);
+            return grid
+                ? `Letterguessd #${id}: ${score}/${MAX_GUESSES}\n${grid}\n${shareUrl}`
+                : `Letterguessd #${id}: ${score}/${MAX_GUESSES}\n${shareUrl}`;
         }
 
         guessInput.addEventListener('input', () => {
@@ -1595,20 +2139,294 @@
             );
         });
 
-        if (helpButton && helpModal) {
-            helpButton.addEventListener('click', () => helpModal.classList.remove('hidden'));
-        }
         const closeHelp = () => {
             if (helpModal) helpModal.classList.add('hidden');
         };
-        closeHelpBtn.addEventListener('click', closeHelp);
-        closeModalX.addEventListener('click', closeHelp);
+        const closeArchiveModal = () => {
+            if (archiveModal) archiveModal.classList.add('hidden');
+        };
+        const closeConfirmModal = () => {
+            pendingSwitchAction = null;
+            if (confirmModal) confirmModal.classList.add('hidden');
+        };
+
+        function getMonthBounds() {
+            const todayDate = getDateForGameId(todayId);
+            return {
+                min: { year: launchDate.year, month: launchDate.month },
+                max: { year: todayDate.year, month: todayDate.month }
+            };
+        }
+
+        function getAvailableArchiveGames() {
+            const extras = [];
+            if (resolvedTodayEntry) {
+                extras.push(resolvedTodayEntry);
+            } else if (movieDataCache) {
+                const todayEntry = findMovieDataEntry(movieDataCache, todayId, todayId);
+                if (todayEntry) extras.push(todayEntry);
+            }
+            return collectAvailableArchiveGames(movieDataCache, historyDataCache, todayId, extras);
+        }
+
+        function updateCalendarHeader() {
+            const bounds = getMonthBounds();
+            const clamped = clampCalendarMonth(calendarYear, calendarMonth, bounds.min, bounds.max);
+            calendarYear = clamped.year;
+            calendarMonth = clamped.month;
+
+            if (calendarMonthLabel) {
+                const labelDate = new Date(Date.UTC(calendarYear, calendarMonth, 1));
+                calendarMonthLabel.textContent = labelDate.toLocaleDateString('en-US', {
+                    month: 'long',
+                    year: 'numeric',
+                    timeZone: 'UTC'
+                });
+            }
+            const curTotal = (calendarYear * 12) + calendarMonth;
+            const minTotal = (bounds.min.year * 12) + bounds.min.month;
+            const maxTotal = (bounds.max.year * 12) + bounds.max.month;
+            if (calendarPrevMonth) calendarPrevMonth.disabled = curTotal <= minTotal;
+            if (calendarNextMonth) calendarNextMonth.disabled = curTotal >= maxTotal;
+        }
+
+        function showCalendarStatus(message, { showRetry = false } = {}) {
+            if (calendarGrid) calendarGrid.classList.add('hidden');
+            if (!calendarStatus) return;
+            calendarStatus.textContent = '';
+
+            const p = document.createElement('p');
+            p.textContent = message;
+            calendarStatus.appendChild(p);
+
+            if (showRetry) {
+                const retryBtn = document.createElement('button');
+                retryBtn.type = 'button';
+                retryBtn.className = 'calendar-retry-btn';
+                retryBtn.textContent = 'Retry';
+                retryBtn.addEventListener('click', () => loadArchiveAndRender({ forceRefresh: true }));
+                calendarStatus.appendChild(retryBtn);
+            }
+            calendarStatus.classList.remove('hidden');
+        }
+
+        function renderCalendar() {
+            savedResults = readSavedResults();
+            updateCalendarHeader();
+            if (!calendarGrid) return;
+            if (calendarStatus) calendarStatus.classList.add('hidden');
+            calendarGrid.classList.remove('hidden');
+            calendarGrid.textContent = '';
+
+            const availableGames = getAvailableArchiveGames();
+            const model = buildCalendarMonth(calendarYear, calendarMonth, {
+                todayId,
+                activeGameId,
+                availableIds: availableGames,
+                resultsMap: savedResults
+            });
+
+            for (let i = 0; i < model.leadingBlanks; i++) {
+                const blank = document.createElement('div');
+                blank.className = 'calendar-day-blank';
+                blank.setAttribute('aria-hidden', 'true');
+                calendarGrid.appendChild(blank);
+            }
+
+            for (const day of model.days) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'calendar-day';
+                btn.textContent = String(day.day);
+                btn.setAttribute('data-game-id', String(day.id));
+                btn.setAttribute('data-date', day.iso);
+
+                if (day.isToday) btn.classList.add('is-today');
+                if (day.isActive) btn.classList.add('is-active');
+
+                const dateLabel = formatShortDateFromISO(day.iso);
+                if (day.isAvailable) {
+                    let statusLabel = 'Unplayed';
+                    if (day.status === 'won') {
+                        btn.classList.add('is-won');
+                        statusLabel = `Won in ${day.result.guesses}/${MAX_GUESSES}`;
+                    } else if (day.status === 'lost') {
+                        btn.classList.add('is-lost');
+                        statusLabel = `Lost (X/${MAX_GUESSES})`;
+                    }
+                    const tooltip = `${dateLabel} · Game #${day.id} · ${statusLabel}`;
+                    btn.title = tooltip;
+                    btn.setAttribute('aria-label', tooltip);
+                    btn.addEventListener('click', () => requestGameSwitch(day.id));
+                } else {
+                    btn.disabled = true;
+                    btn.classList.add('is-unavailable');
+                    const tooltip = day.id >= FIRST_GAME_ID
+                        ? `${dateLabel} · Game #${day.id} · Unavailable`
+                        : `${dateLabel} · Unavailable`;
+                    btn.title = tooltip;
+                    btn.setAttribute('aria-label', tooltip);
+                }
+
+                calendarGrid.appendChild(btn);
+            }
+
+            if (calendarPlayedCount) {
+                const played = countPlayedAvailable(availableGames, savedResults);
+                calendarPlayedCount.textContent = `${played} / ${availableGames.size} played`;
+            }
+        }
+
+        function loadArchiveAndRender({ forceRefresh = false } = {}) {
+            const reqGen = ++archiveLoadGeneration;
+            updateCalendarHeader();
+            if (!forceRefresh && historyDataCache) {
+                renderCalendar();
+                return;
+            }
+            if (calendarPlayedCount) calendarPlayedCount.textContent = '';
+            showCalendarStatus('Loading previous games…');
+            Promise.all([
+                fetchMovieData().catch(() => null),
+                fetchHistoryData({ forceRefresh })
+            ])
+                .then(() => {
+                    if (reqGen === archiveLoadGeneration && archiveModal && !archiveModal.classList.contains('hidden')) {
+                        renderCalendar();
+                    }
+                })
+                .catch(err => {
+                    console.error('Archive load failed:', err);
+                    if (reqGen === archiveLoadGeneration && archiveModal && !archiveModal.classList.contains('hidden')) {
+                        showCalendarStatus('Could not load previous games.', { showRetry: true });
+                    }
+                });
+        }
+
+        function stepCalendarMonth(delta) {
+            calendarMonth += delta;
+            while (calendarMonth < 0) {
+                calendarMonth += 12;
+                calendarYear--;
+            }
+            while (calendarMonth > 11) {
+                calendarMonth -= 12;
+                calendarYear++;
+            }
+            if (historyDataCache) {
+                renderCalendar();
+            } else {
+                updateCalendarHeader();
+            }
+        }
+
+        function openArchiveModal() {
+            refreshTodayId();
+            const anchorId = Number.isInteger(activeGameId) ? activeGameId : todayId;
+            const anchorDate = getDateForGameId(anchorId);
+            const bounds = getMonthBounds();
+            const clamped = clampCalendarMonth(anchorDate.year, anchorDate.month, bounds.min, bounds.max);
+            calendarYear = clamped.year;
+            calendarMonth = clamped.month;
+            if (archiveModal) archiveModal.classList.remove('hidden');
+            loadArchiveAndRender();
+        }
+
+        function requestGameSwitch(targetId, options = {}) {
+            refreshTodayId();
+            if (targetId === activeGameId && !options.forceRefreshToday) {
+                closeArchiveModal();
+                return;
+            }
+            if (!isGameOver && guessesMade > 0 && confirmModal && confirmModalMessage) {
+                const guessWord = guessesMade === 1 ? 'guess' : 'guesses';
+                const label = Number.isInteger(activeGameId) ? `Game #${activeGameId}` : 'this game';
+                confirmModalMessage.textContent = `Your ${guessesMade} ${guessWord} on ${label} won't be saved.`;
+                pendingSwitchAction = () => navigateToGame(targetId, options);
+                confirmModal.classList.remove('hidden');
+                return;
+            }
+            closeArchiveModal();
+            navigateToGame(targetId, options);
+        }
+
+        if (helpButton && helpModal) {
+            helpButton.addEventListener('click', () => helpModal.classList.remove('hidden'));
+        }
+        if (closeHelpBtn) closeHelpBtn.addEventListener('click', closeHelp);
+        if (closeModalX) closeModalX.addEventListener('click', closeHelp);
+
+        if (archiveButton) archiveButton.addEventListener('click', openArchiveModal);
+        if (endArchiveButton) endArchiveButton.addEventListener('click', openArchiveModal);
+        if (summaryArchiveButton) summaryArchiveButton.addEventListener('click', openArchiveModal);
+        if (closeArchiveBtn) closeArchiveBtn.addEventListener('click', closeArchiveModal);
+
+        if (calendarPrevMonth) {
+            calendarPrevMonth.addEventListener('click', () => stepCalendarMonth(-1));
+        }
+        if (calendarNextMonth) {
+            calendarNextMonth.addEventListener('click', () => stepCalendarMonth(1));
+        }
+
+        if (endTodayButton) {
+            endTodayButton.addEventListener('click', () => requestGameSwitch(refreshTodayId()));
+        }
+        if (summaryTodayButton) {
+            summaryTodayButton.addEventListener('click', () => requestGameSwitch(refreshTodayId()));
+        }
+        if (summaryPlayAgainButton) {
+            summaryPlayAgainButton.addEventListener('click', startFreshReplay);
+        }
+        if (playAgainButton) {
+            playAgainButton.addEventListener('click', startFreshReplay);
+        }
+        if (summaryShowResultButton) {
+            summaryShowResultButton.addEventListener('click', () => {
+                const saved = savedResults[String(activeGameId)];
+                if (saved) showRestoredEndScreen(saved, { scroll: true });
+            });
+        }
+
+        if (confirmCancelBtn) confirmCancelBtn.addEventListener('click', closeConfirmModal);
+        if (confirmSwitchBtn) {
+            confirmSwitchBtn.addEventListener('click', () => {
+                const action = pendingSwitchAction;
+                closeConfirmModal();
+                closeArchiveModal();
+                if (typeof action === 'function') action();
+            });
+        }
+
         window.addEventListener('click', e => {
-            if (e.target === helpModal) closeHelp();
+            if (e.target === confirmModal) closeConfirmModal();
+            else if (e.target === archiveModal) closeArchiveModal();
+            else if (e.target === helpModal) closeHelp();
         });
         document.addEventListener('keydown', e => {
-            if (e.key === 'Escape' && helpModal && !helpModal.classList.contains('hidden')) {
+            if (e.key !== 'Escape') return;
+            if (confirmModal && !confirmModal.classList.contains('hidden')) {
+                closeConfirmModal();
+            } else if (archiveModal && !archiveModal.classList.contains('hidden')) {
+                closeArchiveModal();
+            } else if (helpModal && !helpModal.classList.contains('hidden')) {
                 closeHelp();
+            }
+        });
+
+        window.addEventListener('popstate', () => {
+            closeConfirmModal();
+            closeArchiveModal();
+            closeHelp();
+            refreshTodayId();
+            const route = parseGameIdFromSearch(window.location.search, todayId);
+            if (!route.hasValidIdParam) {
+                loadGeneration++;
+                roundGeneration++;
+                resetBoardState(null);
+                applyModeHeader(null);
+                showLoadError('Invalid game ID.');
+            } else {
+                startLoadingGame(route.requestedId, { scrollTop: true });
             }
         });
     }
@@ -1617,11 +2435,24 @@
         Object.assign(exported, {
             EPOCH,
             MS_PER_DAY,
+            STORAGE_KEY,
+            FIRST_GAME_ID,
             MAX_GUESSES,
             MAX_SUGGESTIONS,
             DEFAULT_SHARD_COUNT,
             SHARE_GRID_HEADER,
             getGameId,
+            getDateForGameId,
+            getGameIdFromYMD,
+            formatShortDateFromISO,
+            clampCalendarMonth,
+            parseStoredResults,
+            recordFirstResult,
+            updateRecordedGrid,
+            findMovieDataEntry,
+            collectAvailableArchiveGames,
+            buildCalendarMonth,
+            countPlayedAvailable,
             shardIndexForId,
             parseYear,
             parseRuntime,

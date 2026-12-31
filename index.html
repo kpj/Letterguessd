@@ -32,7 +32,17 @@
                         <span id="timer-countdown" class="timer-label">--:--:--</span>
                     </span>
                 </div>
-                <button type="button" id="help-button" class="help-btn" title="How to play" aria-label="How to play">?</button>
+                <div class="stats-actions">
+                    <button type="button" id="archive-button" class="icon-btn" title="Previous Games" aria-label="Previous Games">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+                            <line x1="16" y1="2" x2="16" y2="6"></line>
+                            <line x1="8" y1="2" x2="8" y2="6"></line>
+                            <line x1="3" y1="10" x2="21" y2="10"></line>
+                        </svg>
+                    </button>
+                    <button type="button" id="help-button" class="help-btn" title="How to play" aria-label="How to play">?</button>
+                </div>
             </div>
             <div id="replay-notice" class="replay-notice hidden"></div>
 
@@ -50,6 +60,20 @@
                     <button type="submit" id="guess-button">Guess</button>
                 </form>
 
+            </div>
+
+            <div id="completed-summary" class="glass-panel hidden">
+                <h2 id="completed-summary-title">Previously Completed</h2>
+                <p id="completed-summary-meta" class="completed-summary-meta"></p>
+                <p class="completed-summary-hint">Movie details are hidden so you can replay spoiler-free.</p>
+                <div class="panel-actions">
+                    <button type="button" id="summary-play-again-button">Play Again</button>
+                    <button type="button" id="summary-show-result-button" class="secondary-action-btn">Show Result</button>
+                </div>
+                <div class="panel-actions panel-actions-secondary">
+                    <button type="button" id="summary-archive-button" class="secondary-action-btn">Previous Games</button>
+                    <button type="button" id="summary-today-button" class="secondary-action-btn">Play Today</button>
+                </div>
             </div>
 
             <div id="end-screen" class="glass-panel hidden">
@@ -74,6 +98,11 @@
                     </svg>
                     <span class="share-button-label">Copy Result</span>
                 </button>
+                <div id="end-actions" class="end-actions">
+                    <button type="button" id="end-archive-button" class="secondary-action-btn">Previous Games</button>
+                    <button type="button" id="end-today-button" class="secondary-action-btn hidden">Play Today</button>
+                </div>
+                <button type="button" id="play-again-button" class="ghost-action-btn hidden">Play Again</button>
             </div>
         </main>
     </div>
@@ -97,6 +126,45 @@
                 <p class="help-sub">Arrows (<strong>↑ Newer / ↓ Older</strong>, <strong>↑ Longer / ↓ Shorter</strong>) point toward the target movie. Year is close within ±5 years; Runtime matches within ±10 min (close within ±25 min).</p>
             </div>
             <button id="close-help-btn">Got it!</button>
+        </div>
+    </div>
+
+    <!-- Previous Games Calendar Modal -->
+    <div id="archive-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="archive-modal-title">
+        <div class="modal-content glass-panel archive-modal-content">
+            <button type="button" id="close-archive-btn" class="modal-close-btn" aria-label="Close previous games">&times;</button>
+            <h2 id="archive-modal-title">Previous Games</h2>
+            <div class="calendar-nav">
+                <button type="button" id="calendar-prev-month" class="calendar-nav-btn" aria-label="Previous month">&lsaquo;</button>
+                <span id="calendar-month-label" class="calendar-month-label"></span>
+                <button type="button" id="calendar-next-month" class="calendar-nav-btn" aria-label="Next month">&rsaquo;</button>
+            </div>
+            <div class="calendar-weekdays" aria-hidden="true">
+                <span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span>
+            </div>
+            <div id="calendar-status" class="calendar-status hidden"></div>
+            <div id="calendar-grid" class="calendar-grid" role="group" aria-labelledby="calendar-month-label"></div>
+            <div class="calendar-footer">
+                <div class="calendar-legend" aria-label="Calendar legend">
+                    <span class="calendar-legend-item"><span class="legend-swatch is-won"></span>Won</span>
+                    <span class="calendar-legend-item"><span class="legend-swatch is-lost"></span>Lost</span>
+                    <span class="calendar-legend-item"><span class="legend-swatch is-today"></span>Today</span>
+                    <span class="calendar-legend-item"><span class="legend-swatch is-active"></span>Viewing</span>
+                </div>
+                <span id="calendar-played-count" class="calendar-played-count"></span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Mid-game Switch Confirmation Modal -->
+    <div id="confirm-modal" class="modal confirm-modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title" aria-describedby="confirm-modal-message">
+        <div class="modal-content glass-panel confirm-modal-content">
+            <h2 id="confirm-modal-title">Leave unfinished game?</h2>
+            <p id="confirm-modal-message" class="confirm-modal-message"></p>
+            <div class="panel-actions">
+                <button type="button" id="confirm-cancel-btn" class="secondary-action-btn">Cancel</button>
+                <button type="button" id="confirm-switch-btn">Switch Game</button>
+            </div>
         </div>
     </div>
 </body>
