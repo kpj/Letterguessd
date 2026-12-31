@@ -724,6 +724,7 @@ def test_trailing_year_no_spoiler_festival_click_and_year_title_highlight(
             body=json.dumps(festival_no_imdb),
         ),
     )
+    page.evaluate("localStorage.clear()")
     page.goto(dev_server)
     expect(page.locator(".review-text").first).to_have_text(
         "Festival release gap no imdb."
@@ -1342,6 +1343,16 @@ def test_midnight_rollover_notice(page: Page, dev_server):
     )
     expect(page.locator("#replay-notice .today-link")).to_have_text("Load Today")
 
+    page.evaluate("window.__spaMarker = 'kept'")
+    history_len = page.evaluate("window.history.length")
+    tomorrow_id = (date.today() + timedelta(days=1) - date(2026, 4, 10)).days
+    page.click("#replay-notice .today-link")
+    expect(page.locator(".review-text").first).to_have_text("There is no spoon.")
+    expect(page.locator("#game-id-badge")).to_have_text(f"Game #{tomorrow_id}")
+    expect(page.locator("#replay-notice")).to_be_hidden()
+    assert page.evaluate("window.__spaMarker") == "kept"
+    assert page.evaluate("window.history.length") == history_len
+
 
 def test_schedule_fallback_to_history_for_today(page: Page, dev_server):
     today_id = (date.today() - date(2026, 4, 10)).days
@@ -1884,6 +1895,7 @@ def test_alternate_imdb_title_autocomplete_and_win(page: Page, dev_server):
     expect(page.locator("#end-title")).to_have_text("Excellent!")
 
     # Reload and verify picking the Letterboxd title also wins
+    page.evaluate("localStorage.clear()")
     page.goto(dev_server)
     expect(page.locator(".review-text").first).to_have_text("A long time ago.")
     page.fill("#guess-input", "Star Wars")
@@ -1960,6 +1972,11 @@ def test_shard_prefetch_on_autocomplete_and_optimistic_hydration(
             "🟩🟩🟩🟩🟩",
         ]
     )
+    expect(page.locator("#share-preview")).to_have_text(expected_grid)
+
+    # Reload Today and confirm the hydrated grid was persisted to localStorage
+    page.reload()
+    expect(page.locator("#end-screen")).to_be_visible()
     expect(page.locator("#share-preview")).to_have_text(expected_grid)
 
 
@@ -2046,4 +2063,582 @@ def test_review_index_badge_ten_reviews_and_layout(page: Page, dev_server):
     expect(page.locator(".review-index")).to_have_text(["1 / 10", "2 / 10"])
     expect(page.locator(".review-index").nth(1)).to_have_attribute(
         "aria-label", "Review 2 of 10"
+    )
+
+
+def _archive_fixture_history():
+    epoch = date(2026, 4, 10)
+    today = date.today()
+    today_id = (today - epoch).days
+    past_ids = [1, 2, max(3, today_id - 2), max(4, today_id - 1)]
+    # Keep strictly distinct IDs <= today_id - 1
+    unique_past = sorted({gid for gid in past_ids if 1 <= gid < today_id})
+    tomorrow_id = today_id + 1
+
+    games = [
+        {
+            "id": 0,
+            "date": epoch.isoformat(),
+            "title": "Prelaunch Film",
+            "year": "2020",
+            "genres": ["Drama"],
+            "directors": ["Dir"],
+            "cast": ["Actor"],
+            "link": "https://letterboxd.com/film/prelaunch/",
+            "poster": "",
+            "reviews": [{"text": "Before launch.", "author": "Anon"}],
+        }
+    ]
+    for idx, gid in enumerate(unique_past):
+        gdate = epoch + timedelta(days=gid)
+        games.append(
+            {
+                "id": gid,
+                "date": gdate.isoformat(),
+                "title": f"Archive Movie {gid}" if idx > 0 else "Pride & Prejudice",
+                "year": "2005" if idx == 0 else str(2000 + idx),
+                "genres": ["Drama", "Romance"],
+                "directors": ["Joe Wright" if idx == 0 else f"Director {gid}"],
+                "cast": ["Keira Knightley" if idx == 0 else f"Cast {gid}"],
+                "link": f"https://letterboxd.com/film/archive-{gid}/",
+                "poster": "",
+                "reviews": [
+                    {
+                        "text": f"Archive clue {gid} first.",
+                        "author": f"Archiver {gid}",
+                    },
+                    {
+                        "text": f"Archive clue {gid} second.",
+                        "author": f"Archiver {gid}",
+                    },
+                ],
+            }
+        )
+    # Include a future entry in history.json to verify calendar disables it
+    games.append(
+        {
+            "id": tomorrow_id,
+            "date": (epoch + timedelta(days=tomorrow_id)).isoformat(),
+            "title": "Future Spoiler",
+            "year": "2027",
+            "genres": ["Sci-Fi"],
+            "directors": ["Future Dir"],
+            "cast": ["Future Actor"],
+            "link": "https://letterboxd.com/film/future/",
+            "poster": "",
+            "reviews": [{"text": "Tomorrow clue.", "author": "Time"}],
+        }
+    )
+    return {"games": games}, unique_past, today_id, tomorrow_id
+
+
+def test_archive_calendar_lazy_load_navigation_and_dismissal(page: Page, dev_server):
+    history_payload, past_ids, today_id, tomorrow_id = _archive_fixture_history()
+    history_requests = []
+
+    def _handle_history(route):
+        history_requests.append(route.request.url)
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(history_payload),
+        )
+
+    page.route("**/history.json", _handle_history)
+    page.goto(dev_server)
+    expect(page.locator(".review-text").first).to_have_text("A dream within a dream.")
+    assert len(history_requests) == 0
+
+    modal = page.locator("#archive-modal")
+    expect(modal).to_be_hidden()
+
+    # Open modal via stats bar icon -> lazy loads history.json once
+    page.click("#archive-button")
+    expect(modal).to_be_visible()
+    expect(page.locator("#calendar-grid")).to_be_visible()
+    assert len(history_requests) == 1
+
+    # Mon-Sun headers
+    expect(page.locator(".calendar-weekdays span")).to_have_text(
+        ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    )
+
+    # Current month cannot advance forward; future day disabled; today active
+    expect(page.locator("#calendar-next-month")).to_be_disabled()
+    today_cell = page.locator(f'.calendar-day[data-game-id="{today_id}"]')
+    expect(today_cell).to_be_enabled()
+    expect(today_cell).to_have_class(re.compile(r"\bis-today\b"))
+    expect(today_cell).to_have_class(re.compile(r"\bis-active\b"))
+    expect(today_cell).to_have_attribute(
+        "title", re.compile(rf"Game #{today_id} · Unplayed")
+    )
+
+    tomorrow_cell = page.locator(f'.calendar-day[data-game-id="{tomorrow_id}"]')
+    if tomorrow_cell.count() > 0:
+        expect(tomorrow_cell).to_be_disabled()
+        expect(tomorrow_cell).to_have_class(re.compile(r"\bis-unavailable\b"))
+
+    # Played counter covers past_ids + today
+    expected_total = len(past_ids) + 1
+    expect(page.locator("#calendar-played-count")).to_have_text(
+        f"0 / {expected_total} played"
+    )
+
+    # Navigate back to April 2026 (Game #1 launch month)
+    for _ in range(24):
+        if page.locator("#calendar-prev-month").is_disabled():
+            break
+        page.click("#calendar-prev-month")
+    expect(page.locator("#calendar-month-label")).to_have_text("April 2026")
+    expect(page.locator("#calendar-prev-month")).to_be_disabled()
+
+    # April 10 (id 0) is disabled; April 11 (id 1) is enabled; gap day (id 3) is disabled
+    expect(page.locator('.calendar-day[data-game-id="0"]')).to_be_disabled()
+    expect(page.locator('.calendar-day[data-game-id="1"]')).to_be_enabled()
+    expect(page.locator('.calendar-day[data-game-id="3"]')).to_be_disabled()
+
+    # Close via close button, reopen (uses cache, zero extra fetch), close via Escape & backdrop
+    page.click("#close-archive-btn")
+    expect(modal).to_be_hidden()
+
+    page.click("#archive-button")
+    expect(modal).to_be_visible()
+    assert len(history_requests) == 1
+    page.keyboard.press("Escape")
+    expect(modal).to_be_hidden()
+
+    page.click("#archive-button")
+    expect(modal).to_be_visible()
+    page.mouse.click(5, 5)
+    expect(modal).to_be_hidden()
+
+
+def test_archive_spa_switching_history_and_noop_active_day(page: Page, dev_server):
+    history_payload, past_ids, today_id, _ = _archive_fixture_history()
+    recent_id = past_ids[-1]
+    page.route(
+        "**/history.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(history_payload),
+        ),
+    )
+
+    page.goto(dev_server)
+    expect(page.locator(".review-text").first).to_have_text("A dream within a dream.")
+    page.evaluate("window.__spaMarker = 'kept'")
+
+    # Clicking already-active day is a no-op that closes the modal
+    page.click("#archive-button")
+    page.locator(f'.calendar-day[data-game-id="{today_id}"]').click()
+    expect(page.locator("#archive-modal")).to_be_hidden()
+    assert page.evaluate("window.__spaMarker") == "kept"
+
+    # Navigate to Game #1 (April 2026) in-place
+    page.click("#archive-button")
+    for _ in range(24):
+        if page.locator("#calendar-prev-month").is_disabled():
+            break
+        page.click("#calendar-prev-month")
+    page.locator('.calendar-day[data-game-id="1"]').click()
+
+    expect(page.locator(".review-text").first).to_have_text("Archive clue 1 first.")
+    expect(page.locator("#game-id-badge")).to_have_text("Game #1")
+    expect(page.locator("#replay-notice")).to_contain_text(
+        "Replaying game from Apr 11, 2026"
+    )
+    expect(page.locator("#next-movie-timer")).to_be_hidden()
+    assert page.url.endswith("/?id=1")
+    assert page.evaluate("window.__spaMarker") == "kept"
+
+    # Reopening calendar defaults to the active game's month (April 2026)
+    page.click("#archive-button")
+    expect(page.locator("#calendar-month-label")).to_have_text("April 2026")
+    expect(page.locator('.calendar-day[data-game-id="1"]')).to_have_class(
+        re.compile(r"\bis-active\b")
+    )
+    page.keyboard.press("Escape")
+
+    # Clicking Play Today in replay banner switches back in-place
+    page.click("#replay-notice .today-link")
+    expect(page.locator(".review-text").first).to_have_text("A dream within a dream.")
+    expect(page.locator("#next-movie-timer")).to_be_visible()
+    expect(page.locator("#replay-notice")).to_be_hidden()
+    assert "?id=" not in page.url
+    assert page.evaluate("window.__spaMarker") == "kept"
+
+    # Browser Back / Forward work cleanly via popstate
+    page.go_back()
+    expect(page.locator(".review-text").first).to_have_text("Archive clue 1 first.")
+    expect(page.locator("#game-id-badge")).to_have_text("Game #1")
+    page.go_forward()
+    expect(page.locator(".review-text").first).to_have_text("A dream within a dream.")
+    assert page.evaluate("window.__spaMarker") == "kept"
+
+    # Switch to a recent game and verify it works too
+    page.click("#archive-button")
+    expect(page.locator(f'.calendar-day[data-game-id="{recent_id}"]')).to_be_visible()
+    page.locator(f'.calendar-day[data-game-id="{recent_id}"]').click()
+    expect(page.locator(".review-text").first).to_have_text(
+        f"Archive clue {recent_id} first."
+    )
+
+
+def test_archive_midgame_confirmation_prompt(page: Page, dev_server):
+    history_payload, past_ids, today_id, _ = _archive_fixture_history()
+    recent_id = past_ids[-1]
+    page.route(
+        "**/history.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(history_payload),
+        ),
+    )
+
+    page.goto(dev_server)
+    expect(page.locator(".review-text").first).to_have_text("A dream within a dream.")
+
+    # Make one wrong guess so game is unfinished with guessesMade = 1
+    page.fill("#guess-input", "Wrong Movie")
+    page.click("#guess-button")
+    expect(page.locator("#guesses-remaining .highlight")).to_have_text("9")
+
+    page.click("#archive-button")
+    page.locator(f'.calendar-day[data-game-id="{recent_id}"]').click()
+
+    confirm = page.locator("#confirm-modal")
+    expect(confirm).to_be_visible()
+    expect(page.locator("#confirm-modal-message")).to_have_text(
+        f"Your 1 guess on Game #{today_id} won't be saved."
+    )
+
+    # Cancel keeps current game and guesses intact
+    page.click("#confirm-cancel-btn")
+    expect(confirm).to_be_hidden()
+    expect(page.locator("#archive-modal")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator("#guesses-remaining .highlight")).to_have_text("9")
+    expect(page.locator(".review-text").first).to_have_text("A dream within a dream.")
+
+    # Confirming switches cleanly
+    page.click("#archive-button")
+    page.locator(f'.calendar-day[data-game-id="{recent_id}"]').click()
+    expect(confirm).to_be_visible()
+    page.click("#confirm-switch-btn")
+    expect(confirm).to_be_hidden()
+    expect(page.locator("#archive-modal")).to_be_hidden()
+    expect(page.locator(".review-text").first).to_have_text(
+        f"Archive clue {recent_id} first."
+    )
+    expect(page.locator("#guesses-remaining .highlight")).to_have_text("10")
+
+
+def test_persistence_hybrid_revisit_and_first_result_preserved(page: Page, dev_server):
+    history_payload, past_ids, today_id, _ = _archive_fixture_history()
+    loss_id = past_ids[-1]
+    page.route(
+        "**/history.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(history_payload),
+        ),
+    )
+
+    page.goto(dev_server)
+    expect(page.locator(".review-text").first).to_have_text("A dream within a dream.")
+
+    # Win Today in 2 guesses
+    page.fill("#guess-input", "Wrong Movie")
+    page.click("#guess-button")
+    page.fill("#guess-input", "Inception")
+    page.click("#guess-button")
+    expect(page.locator("#end-screen")).to_be_visible()
+    expect(page.locator("#end-archive-button")).to_be_visible()
+    expect(page.locator("#end-today-button")).to_be_hidden()
+    expect(page.locator("#play-again-button")).to_be_hidden()
+
+    # Reload Today -> immediately restores full end screen with Play Again
+    page.reload()
+    expect(page.locator("#end-screen")).to_be_visible()
+    expect(page.locator("#completed-summary")).to_be_hidden()
+    expect(page.locator("#movie-title")).to_have_text("Inception (2010)")
+    expect(page.locator("#end-stats")).to_contain_text("2 guesses out of 10")
+    expect(page.locator("#play-again-button")).to_be_visible()
+
+    # Replay Today and win in 1 guess -> first recorded score (2) stays in localStorage
+    page.click("#play-again-button")
+    expect(page.locator("#end-screen")).to_be_hidden()
+    expect(page.locator("#guess-area")).to_be_visible()
+    page.fill("#guess-input", "Inception")
+    page.click("#guess-button")
+    expect(page.locator("#end-stats")).to_contain_text("1 guess out of 10")
+
+    stored_today = page.evaluate(
+        f"JSON.parse(localStorage.getItem('letterguessd_results_v1'))['{today_id}']"
+    )
+    assert stored_today["won"] is True
+    assert stored_today["guesses"] == 2
+
+    # Open Game #1 via end-screen Previous Games button and win in 1 guess
+    page.click("#end-archive-button")
+    expect(page.locator("#archive-modal")).to_be_visible()
+    for _ in range(24):
+        if page.locator("#calendar-prev-month").is_disabled():
+            break
+        page.click("#calendar-prev-month")
+    page.locator('.calendar-day[data-game-id="1"]').click()
+    page.fill("#guess-input", "Pride & Prejudice")
+    page.click("#guess-button")
+    expect(page.locator("#end-screen")).to_be_visible()
+    expect(page.locator("#end-today-button")).to_be_visible()
+
+    # Revisit Game #1 -> shows spoiler-free summary card (movie title hidden!)
+    page.goto(f"{dev_server}/?id=1")
+    expect(page.locator("#completed-summary")).to_be_visible()
+    expect(page.locator("#end-screen")).to_be_hidden()
+    expect(page.locator("#completed-summary-meta")).to_have_text(
+        "Solved in 1 / 10 guess"
+    )
+    expect(page.locator("#movie-title")).to_have_text("")
+
+    # Show Result reveals full end screen with Copy Result, Previous Games, Play Today, Play Again
+    page.click("#summary-show-result-button")
+    expect(page.locator("#completed-summary")).to_be_hidden()
+    expect(page.locator("#end-screen")).to_be_visible()
+    expect(page.locator("#movie-title")).to_have_text("Pride & Prejudice (2005)")
+    expect(page.locator("#share-button")).to_be_visible()
+    expect(page.locator("#end-archive-button")).to_be_visible()
+    expect(page.locator("#end-today-button")).to_be_visible()
+    expect(page.locator("#play-again-button")).to_be_visible()
+
+    # Play Again starts fresh replay while preserving first result (1 guess win)
+    page.click("#play-again-button")
+    expect(page.locator("#end-screen")).to_be_hidden()
+    expect(page.locator("#replay-notice")).to_be_visible()
+    expect(page.locator(".review-text").first).to_have_text("Archive clue 1 first.")
+    for _ in range(10):
+        page.fill("#guess-input", "Wrong Movie")
+        page.click("#guess-button")
+    expect(page.locator("#end-title")).to_have_text("Game Over")
+    stored_one = page.evaluate(
+        "JSON.parse(localStorage.getItem('letterguessd_results_v1'))['1']"
+    )
+    assert stored_one["won"] is True
+    assert stored_one["guesses"] == 1
+
+    # Lose on a separate archived game -> verify lost badge and played counter in calendar
+    page.goto(f"{dev_server}/?id={loss_id}")
+    for _ in range(10):
+        page.fill("#guess-input", "Wrong Movie")
+        page.click("#guess-button")
+    expect(page.locator("#end-title")).to_have_text("Game Over")
+
+    page.click("#end-archive-button")
+    expect(page.locator(f'.calendar-day[data-game-id="{today_id}"]')).to_have_class(
+        re.compile(r"\bis-won\b")
+    )
+    expect(page.locator(f'.calendar-day[data-game-id="{today_id}"]')).to_have_attribute(
+        "title", re.compile(r"Won in 2/10")
+    )
+    expect(page.locator(f'.calendar-day[data-game-id="{loss_id}"]')).to_have_class(
+        re.compile(r"\bis-lost\b")
+    )
+    expect(page.locator(f'.calendar-day[data-game-id="{loss_id}"]')).to_have_attribute(
+        "title", re.compile(r"Lost \(X/10\)")
+    )
+    expect(page.locator("#calendar-played-count")).to_have_text(
+        f"3 / {len(past_ids) + 1} played"
+    )
+
+
+def test_archive_retry_and_mobile_layout(page: Page, dev_server):
+    history_payload, _, today_id, _ = _archive_fixture_history()
+    attempts = {"count": 0}
+
+    def _flaky_history(route):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            route.fulfill(status=500, body="boom")
+        else:
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(history_payload),
+            )
+
+    page.route("**/history.json", _flaky_history)
+    page.set_viewport_size({"width": 375, "height": 667})
+    page.goto(dev_server)
+    expect(page.locator(".review-text").first).to_have_text("A dream within a dream.")
+
+    # Mobile stats-bar buttons stay inside viewport and do not overlap each other
+    archive_box = page.locator("#archive-button").bounding_box()
+    help_box = page.locator("#help-button").bounding_box()
+    guesses_box = page.locator("#guesses-remaining").bounding_box()
+    assert archive_box and help_box and guesses_box
+    assert archive_box["x"] + archive_box["width"] <= help_box["x"] + 0.5
+    assert guesses_box["x"] + guesses_box["width"] <= archive_box["x"] + 0.5
+    assert help_box["x"] + help_box["width"] <= 375
+
+    # Open archive -> first fetch fails -> Retry succeeds
+    page.click("#archive-button")
+    expect(page.locator("#calendar-status")).to_contain_text(
+        "Could not load previous games."
+    )
+    page.click(".calendar-retry-btn")
+    expect(page.locator("#calendar-grid")).to_be_visible()
+    expect(page.locator(f'.calendar-day[data-game-id="{today_id}"]')).to_be_visible()
+
+    # Archive modal fits inside 375px width with no horizontal overflow
+    modal_content = page.locator(".archive-modal-content")
+    overflow = modal_content.evaluate("el => el.scrollWidth > el.clientWidth + 1")
+    assert overflow is False
+    modal_box = modal_content.bounding_box()
+    assert modal_box is not None
+    assert modal_box["x"] >= 0 and modal_box["x"] + modal_box["width"] <= 375
+
+
+def test_restored_share_copy_lost_summary_and_confirm_escape(page: Page, dev_server):
+    history_payload, past_ids, today_id, _ = _archive_fixture_history()
+    loss_id = past_ids[-1]
+    page.add_init_script(
+        """
+        window.__copied = null;
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: {
+                writeText: (text) => {
+                    window.__copied = text;
+                    return Promise.resolve();
+                }
+            }
+        });
+        """
+    )
+    page.route(
+        "**/history.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(history_payload),
+        ),
+    )
+
+    # Win Today in 2 guesses, reload, and verify Copy Result on restored Today screen
+    page.goto(dev_server)
+    page.fill("#guess-input", "Wrong Movie")
+    page.click("#guess-button")
+    page.fill("#guess-input", "Inception")
+    page.click("#guess-button")
+    expect(page.locator("#end-screen")).to_be_visible()
+
+    expected_today_grid = "\n".join([SHARE_HEADER, "⬛⬛⬛⬛⬛", "🟩🟩🟩🟩🟩"])
+    page.reload()
+    expect(page.locator("#end-screen")).to_be_visible()
+    page.click("#share-button")
+    expect(page.locator("#share-toast")).to_be_visible()
+    assert (
+        page.evaluate("window.__copied")
+        == f"Letterguessd #{today_id}: 2/10\n{expected_today_grid}\n{dev_server}/?id={today_id}"
+    )
+
+    # Escape dismisses confirm-modal while keeping archive-modal open on unfinished game
+    page.click("#play-again-button")
+    page.fill("#guess-input", "Wrong Movie")
+    page.click("#guess-button")
+    page.click("#archive-button")
+    page.locator(f'.calendar-day[data-game-id="{loss_id}"]').click()
+    expect(page.locator("#confirm-modal")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator("#confirm-modal")).to_be_hidden()
+    expect(page.locator("#archive-modal")).to_be_visible()
+
+    # Switch to loss_id, lose in 10 guesses, reload, check lost summary + Copy Result on Show Result
+    page.locator(f'.calendar-day[data-game-id="{loss_id}"]').click()
+    page.click("#confirm-switch-btn")
+    expect(page.locator(".review-text").first).to_have_text(
+        f"Archive clue {loss_id} first."
+    )
+    for _ in range(10):
+        page.fill("#guess-input", "Wrong Movie")
+        page.click("#guess-button")
+    expect(page.locator("#end-title")).to_have_text("Game Over")
+
+    expected_loss_grid = "\n".join([SHARE_HEADER, *(["⬛⬛⬛⬛⬛"] * 10)])
+    page.goto(f"{dev_server}/?id={loss_id}")
+    expect(page.locator("#completed-summary")).to_be_visible()
+    meta = page.locator("#completed-summary-meta")
+    expect(meta).to_have_text("Missed (X / 10)")
+    expect(meta).to_have_class(re.compile(r"\bis-lost\b"))
+
+    # Copy Result on restored Past screen after Show Result
+    page.click("#summary-show-result-button")
+    expect(page.locator("#end-screen")).to_be_visible()
+    page.click("#share-button")
+    assert (
+        page.evaluate("window.__copied")
+        == f"Letterguessd #{loss_id}: X/10\n{expected_loss_grid}\n{dev_server}/?id={loss_id}"
+    )
+
+    # Revisit lost summary -> Play Again starts fresh -> replay banner Play Today triggers confirm modal
+    page.goto(f"{dev_server}/?id={loss_id}")
+    page.click("#summary-play-again-button")
+    expect(page.locator("#completed-summary")).to_be_hidden()
+    expect(page.locator(".review-text").first).to_have_text(
+        f"Archive clue {loss_id} first."
+    )
+    page.fill("#guess-input", "Wrong Movie")
+    page.click("#guess-button")
+    page.click("#replay-notice .today-link")
+    expect(page.locator("#confirm-modal")).to_be_visible()
+    expect(page.locator("#confirm-modal-message")).to_have_text(
+        f"Your 1 guess on Game #{loss_id} won't be saved."
+    )
+    page.click("#confirm-cancel-btn")
+    expect(page.locator("#confirm-modal")).to_be_hidden()
+
+    # Revisit lost summary -> summary Play Today button returns to Today directly
+    page.goto(f"{dev_server}/?id={loss_id}")
+    expect(page.locator("#completed-summary")).to_be_visible()
+    page.click("#summary-today-button")
+    expect(page.locator("#end-screen")).to_be_visible()
+    expect(page.locator("#movie-title")).to_have_text("Inception (2010)")
+
+
+def test_restricted_local_storage_graceful_and_in_memory_badges(page: Page, dev_server):
+    history_payload, past_ids, today_id, _ = _archive_fixture_history()
+    page.add_init_script(
+        """
+        Object.defineProperty(window, 'localStorage', {
+            configurable: true,
+            get() {
+                throw new DOMException('Storage disabled', 'SecurityError');
+            }
+        });
+        """
+    )
+    page.route(
+        "**/history.json",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(history_payload),
+        ),
+    )
+
+    page.goto(dev_server)
+    expect(page.locator(".review-text").first).to_have_text("A dream within a dream.")
+    page.fill("#guess-input", "Inception")
+    page.click("#guess-button")
+    expect(page.locator("#end-screen")).to_be_visible()
+
+    # In-memory fallback preserves played badge and count for this session
+    page.click("#end-archive-button")
+    today_cell = page.locator(f'.calendar-day[data-game-id="{today_id}"]')
+    expect(today_cell).to_have_class(re.compile(r"\bis-won\b"))
+    expect(page.locator("#calendar-played-count")).to_have_text(
+        f"1 / {len(past_ids) + 1} played"
     )
